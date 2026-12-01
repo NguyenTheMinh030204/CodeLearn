@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" Version="10.0.15" />
+    <PackageReference Include="Microsoft.AspNetCore.OpenApi" Version="10.0.15" />
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Design" Version="10.0.15">
+      <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+      <PrivateAssets>all</PrivateAssets>
+    </PackageReference>
+    <PackageReference Include="Swashbuckle.AspNetCore" Version="10.3.1" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\CodeLearn.AI\CodeLearn.AI.csproj" />
+    <ProjectReference Include="..\CodeLearn.Analytics\CodeLearn.Analytics.csproj" />
+    <ProjectReference Include="..\CodeLearn.Identity\CodeLearn.Identity.csproj" />
+    <ProjectReference Include="..\CodeLearn.Judge\CodeLearn.Judge.csproj" />
+    <ProjectReference Include="..\CodeLearn.Learning\CodeLearn.Learning.csproj" />
+    <ProjectReference Include="..\CodeLearn.Shared\CodeLearn.Shared.csproj" />
+  </ItemGroup>
+
+</Project>
