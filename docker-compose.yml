@@ -1,0 +1,177 @@
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    container_name: codelearn-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: codelearn_db
+      POSTGRES_USER: codelearn
+      POSTGRES_PASSWORD: Minh@030204
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U codelearn -d codelearn_db"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks:
+      - codelearn-net
+
+  redis:
+    image: redis:7-alpine
+    container_name: codelearn-redis
+    restart: unless-stopped
+    command: redis-server --appendonly yes
+    ports:
+      - "6380:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks:
+      - codelearn-net
+
+  judge0-db:
+    image: postgres:16-alpine
+    container_name: codelearn-judge0-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: judge0
+      POSTGRES_USER: judge0
+      POSTGRES_PASSWORD: Minh@030204
+    volumes:
+      - judge0_db_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U judge0 -d judge0"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks:
+      - judge0-net
+
+  judge0-redis:
+    image: redis:7-alpine
+    container_name: codelearn-judge0-redis
+    restart: unless-stopped
+    volumes:
+      - judge0_redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks:
+      - judge0-net
+
+  judge0-server:
+    image: judge0/judge0:1.13.1
+    container_name: codelearn-judge0-server
+    restart: unless-stopped
+    privileged: true
+    ports:
+      - "2358:2358"
+    environment:
+      REDIS_HOST: judge0-redis
+      REDIS_PORT: 6379
+      POSTGRES_HOST: judge0-db
+      POSTGRES_PORT: 5432
+      POSTGRES_DB: judge0
+      POSTGRES_USER: judge0
+      POSTGRES_PASSWORD: Minh@030204
+      ENABLE_WAIT_RESULT: "true"
+      ENABLE_COMPILER_OPTIONS: "true"
+      ENABLE_COMMAND_LINE_ARGUMENTS: "true"
+    depends_on:
+      judge0-db:
+        condition: service_healthy
+      judge0-redis:
+        condition: service_healthy
+    networks:
+      - judge0-net
+      - codelearn-net
+
+  judge0-worker:
+    image: judge0/judge0:1.13.1
+    container_name: codelearn-judge0-worker
+    restart: unless-stopped
+    command: ["./scripts/workers"]
+    privileged: true
+    environment:
+      REDIS_HOST: judge0-redis
+      REDIS_PORT: 6379
+      POSTGRES_HOST: judge0-db
+      POSTGRES_PORT: 5432
+      POSTGRES_DB: judge0
+      POSTGRES_USER: judge0
+      POSTGRES_PASSWORD: Minh@030204
+      ENABLE_WAIT_RESULT: "true"
+      ENABLE_COMPILER_OPTIONS: "true"
+      ENABLE_COMMAND_LINE_ARGUMENTS: "true"
+    depends_on:
+      judge0-server:
+        condition: service_started
+      judge0-db:
+        condition: service_healthy
+      judge0-redis:
+        condition: service_healthy
+    networks:
+      - judge0-net
+
+  # DBX Web UI (xem PostgreSQL & Redis chung 1 giao diện tại http://localhost:4225)
+  dbx:
+    image: t8y2/dbx:latest
+    container_name: codelearn-dbx
+    restart: unless-stopped
+    ports:
+      - "4225:4224"
+    volumes:
+      - dbx_data:/app/data
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - codelearn-net
+
+  api:
+    profiles: ["full"]
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: codelearn-api
+    restart: unless-stopped
+    ports:
+      - "5000:8080"
+    environment:
+      ASPNETCORE_ENVIRONMENT: Development
+      ConnectionStrings__DefaultConnection: Host=postgres;Port=5432;Database=codelearn_db;Username=codelearn;Password=Minh@030204
+      ConnectionStrings__Redis: redis:6379
+      Judge0__BaseUrl: http://judge0-server:2358
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      judge0-server:
+        condition: service_started
+    networks:
+      - codelearn-net
+
+volumes:
+  postgres_data:
+  redis_data:
+  judge0_db_data:
+  judge0_redis_data:
+  dbx_data:
+
+networks:
+  codelearn-net:
+    driver: bridge
+  judge0-net:
+    driver: bridge
