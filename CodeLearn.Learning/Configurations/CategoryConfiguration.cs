@@ -18,6 +18,7 @@ public sealed class CategoryConfiguration : IEntityTypeConfiguration<Category>
 
         builder.Property(x => x.Name).HasColumnName("name").HasMaxLength(150).IsRequired();
         builder.Property(x => x.Description).HasColumnName("description");
+        builder.Property(x => x.ThumbnailUrl).HasColumnName("thumbnail_url");
         builder.Property(x => x.DisplayOrder).HasColumnName("display_order").HasDefaultValue(0).IsRequired();
     }
 }

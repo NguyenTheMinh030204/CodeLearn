@@ -33,7 +33,7 @@ public sealed class CourseConfiguration : IEntityTypeConfiguration<Course>
         builder.Property(x => x.UpdatedAt).HasColumnName("updated_at").HasDefaultValueSql("NOW()").IsRequired();
         builder.Property(x => x.DeletedAt).HasColumnName("deleted_at");
 
-        // Dùng Restrict để tránh xóa nhầm danh mục khi vẫn còn khóa học.
+        // Restrict để tránh xóa nhầm danh mục khi vẫn còn khóa học.
         builder.HasOne(x => x.Category)
             .WithMany(c => c.Courses)
             .HasForeignKey(x => x.CategoryId)

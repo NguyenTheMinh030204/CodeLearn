@@ -1,6 +1,6 @@
 namespace CodeLearn.Learning.Entities;
 
-// Lịch sử đăng ký khóa học (khóa kép user_id + course_id để chặn đăng ký trùng theo BR-05).
+// Lịch sử đăng ký khóa học 
 public sealed class Enrollment
 {
     public Guid UserId { get; set; }

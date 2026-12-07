@@ -150,6 +150,29 @@ services:
     networks:
       - codelearn-net
 
+  # MinIO Object Storage (lưu ảnh đại diện, thumbnail khóa học/danh mục, tài liệu bài học)
+  minio:
+    image: pgsty/minio:latest
+    container_name: codelearn-minio
+    restart: unless-stopped
+    mem_limit: 192m
+    command: server /data --console-address ":9001"
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    environment:
+      MINIO_ROOT_USER: codelearn
+      MINIO_ROOT_PASSWORD: Minh@030204
+    volumes:
+      - minio_data:/data
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - codelearn-net
+
   api:
     profiles: ["full"]
     build:
@@ -165,6 +188,11 @@ services:
       ConnectionStrings__DefaultConnection: Host=postgres;Port=5432;Database=codelearn_db;Username=codelearn;Password=Minh@030204
       ConnectionStrings__Redis: redis:6379
       Judge0__BaseUrl: http://judge0-server:2358
+      MinIO__Endpoint: minio:9000
+      MinIO__AccessKey: codelearn
+      MinIO__SecretKey: Minh@030204
+      MinIO__BucketName: codelearn-media
+      MinIO__UseSSL: "false"
     depends_on:
       postgres:
         condition: service_healthy
@@ -181,6 +209,7 @@ volumes:
   judge0_db_data:
   judge0_redis_data:
   dbx_data:
+  minio_data:
 
 networks:
   codelearn-net:

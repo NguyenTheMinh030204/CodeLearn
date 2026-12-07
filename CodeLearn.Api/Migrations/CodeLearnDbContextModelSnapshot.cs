@@ -864,6 +864,10 @@ namespace CodeLearn.Api.Migrations
                         .HasColumnType("character varying(150)")
                         .HasColumnName("name");
 
+                    b.Property<string>("ThumbnailUrl")
+                        .HasColumnType("text")
+                        .HasColumnName("thumbnail_url");
+
                     b.HasKey("Id");
 
                     b.HasIndex("Code")
