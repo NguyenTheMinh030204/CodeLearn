@@ -14,4 +14,8 @@
     <PackageReference Include="Pgvector.EntityFrameworkCore" Version="0.3.0" />
   </ItemGroup>
 
+  <ItemGroup>
+    <ProjectReference Include="..\CodeLearn.Shared\CodeLearn.Shared.csproj" />
+  </ItemGroup>
+
 </Project>

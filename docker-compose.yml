@@ -3,12 +3,13 @@ services:
     image: pgvector/pgvector:pg16
     container_name: codelearn-postgres
     restart: unless-stopped
+    mem_limit: 256m
     environment:
       POSTGRES_DB: codelearn_db
       POSTGRES_USER: codelearn
       POSTGRES_PASSWORD: Minh@030204
     ports:
-      - "5432:5432"
+      - "5433:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
@@ -23,7 +24,8 @@ services:
     image: redis:7-alpine
     container_name: codelearn-redis
     restart: unless-stopped
-    command: redis-server --appendonly yes
+    mem_limit: 64m
+    command: redis-server --appendonly yes --maxmemory 48mb --maxmemory-policy allkeys-lru
     ports:
       - "6380:6379"
     volumes:
@@ -37,9 +39,11 @@ services:
       - codelearn-net
 
   judge0-db:
+    profiles: ["judge"]
     image: postgres:16-alpine
     container_name: codelearn-judge0-db
     restart: unless-stopped
+    mem_limit: 192m
     environment:
       POSTGRES_DB: judge0
       POSTGRES_USER: judge0
@@ -55,9 +59,11 @@ services:
       - judge0-net
 
   judge0-redis:
+    profiles: ["judge"]
     image: redis:7-alpine
     container_name: codelearn-judge0-redis
     restart: unless-stopped
+    mem_limit: 64m
     volumes:
       - judge0_redis_data:/data
     healthcheck:
@@ -69,9 +75,11 @@ services:
       - judge0-net
 
   judge0-server:
+    profiles: ["judge"]
     image: judge0/judge0:1.13.1
     container_name: codelearn-judge0-server
     restart: unless-stopped
+    mem_limit: 384m
     privileged: true
     ports:
       - "2358:2358"
@@ -96,9 +104,11 @@ services:
       - codelearn-net
 
   judge0-worker:
+    profiles: ["judge"]
     image: judge0/judge0:1.13.1
     container_name: codelearn-judge0-worker
     restart: unless-stopped
+    mem_limit: 512m
     command: ["./scripts/workers"]
     privileged: true
     environment:
@@ -127,6 +137,7 @@ services:
     image: t8y2/dbx:latest
     container_name: codelearn-dbx
     restart: unless-stopped
+    mem_limit: 128m
     ports:
       - "4225:4224"
     volumes:
@@ -146,6 +157,7 @@ services:
       dockerfile: Dockerfile
     container_name: codelearn-api
     restart: unless-stopped
+    mem_limit: 256m
     ports:
       - "5000:8080"
     environment:
