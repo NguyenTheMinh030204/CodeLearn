@@ -7,7 +7,7 @@ using Npgsql;
 
 namespace CodeLearn.Api.Data;
 
-// Seeder chạy idempotent khi khởi động: nạp 7 danh mục (BR-15), ngôn ngữ mặc định (BR-16) và tài khoản Admin mẫu.
+// bảng ánh xạ ngôn ngữ mặc định (BR-16) và tài khoản Admin mẫu 
 public static class DataSeeder
 {
     public static async Task SeedAsync(IServiceProvider serviceProvider)
@@ -34,7 +34,6 @@ public static class DataSeeder
         }
         catch (PostgresException ex) when (ex.SqlState == "42P01")
         {
-            // Trường hợp chưa chạy migration tạo bảng thì chỉ log nhắc chứ không làm sập API.
             logger.LogWarning("CSDL chưa có bảng (chưa chạy EF Core Migration). Hãy chạy 'dotnet ef database update' rồi khởi động lại để seed dữ liệu.");
         }
     }
