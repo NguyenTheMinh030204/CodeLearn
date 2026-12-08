@@ -1,5 +1,6 @@
 using CodeLearn.AI.Entities;
 using CodeLearn.Analytics.Entities;
+using CodeLearn.Identity.Data;
 using CodeLearn.Identity.Entities;
 using CodeLearn.Judge.Entities;
 using CodeLearn.Learning.Entities;
@@ -9,7 +10,8 @@ using Microsoft.EntityFrameworkCore;
 namespace CodeLearn.Api.Data;
 
 // Gom DbContext về CodeLearn.Api để nạp cấu hình từ cả 5 module, tránh phụ thuộc vòng tròn.
-public sealed class CodeLearnDbContext(DbContextOptions<CodeLearnDbContext> options) : DbContext(options)
+public sealed class CodeLearnDbContext(DbContextOptions<CodeLearnDbContext> options)
+    : DbContext(options), IIdentityDbContext
 {
     // Module Identity
     public DbSet<User> Users => Set<User>();

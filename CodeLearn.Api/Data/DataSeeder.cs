@@ -277,7 +277,6 @@ public static class DataSeeder
             Role = "Admin",
             Email = adminEmail,
             FullName = "Quản trị viên CodeLearn",
-            IsEmailVerified = true,
             IsLocked = false
         };
         admin.PasswordHash = passwordHasher.HashPassword(admin, "Admin@123456");

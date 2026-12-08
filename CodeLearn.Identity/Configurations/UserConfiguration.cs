@@ -33,7 +33,6 @@ public sealed class UserConfiguration : IEntityTypeConfiguration<User>
         builder.Property(x => x.AvatarUrl).HasColumnName("avatar_url");
         builder.Property(x => x.Bio).HasColumnName("bio");
 
-        builder.Property(x => x.IsEmailVerified).HasColumnName("is_email_verified").HasDefaultValue(false).IsRequired();
         builder.Property(x => x.IsLocked).HasColumnName("is_locked").HasDefaultValue(false).IsRequired();
         builder.Property(x => x.LockedReason).HasColumnName("locked_reason");
 

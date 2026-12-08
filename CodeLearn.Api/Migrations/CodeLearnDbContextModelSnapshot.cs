@@ -359,12 +359,6 @@ namespace CodeLearn.Api.Migrations
                         .HasColumnType("character varying(20)")
                         .HasColumnName("gender");
 
-                    b.Property<bool>("IsEmailVerified")
-                        .ValueGeneratedOnAdd()
-                        .HasColumnType("boolean")
-                        .HasDefaultValue(false)
-                        .HasColumnName("is_email_verified");
-
                     b.Property<bool>("IsLocked")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("boolean")

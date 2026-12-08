@@ -15,7 +15,6 @@ public sealed class User : BaseEntity, IAuditableEntity
     public DateOnly? DateOfBirth { get; set; }
     public string? AvatarUrl { get; set; }
     public string? Bio { get; set; }
-    public bool IsEmailVerified { get; set; }
     public bool IsLocked { get; set; }
     public string? LockedReason { get; set; }
     public DateTimeOffset CreatedAt { get; set; }
