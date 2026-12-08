@@ -19,6 +19,12 @@ public sealed class RedisCacheService(IConnectionMultiplexer connectionMultiplex
         return value.HasValue ? value.ToString() : null;
     }
 
+    public async Task<string?> GetAndDeleteAsync(string key)
+    {
+        var value = await _db.StringGetDeleteAsync(key);
+        return value.HasValue ? value.ToString() : null;
+    }
+
     public async Task<bool> DeleteAsync(string key)
     {
         return await _db.KeyDeleteAsync(key);

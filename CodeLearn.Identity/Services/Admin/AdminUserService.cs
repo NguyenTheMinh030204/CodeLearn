@@ -2,7 +2,6 @@ using CodeLearn.Identity.Data;
 using CodeLearn.Identity.DTOs.Admin;
 using CodeLearn.Identity.DTOs.Client;
 using CodeLearn.Identity.Services.Client;
-using CodeLearn.Shared.Caching;
 using CodeLearn.Shared.Exceptions;
 using CodeLearn.Shared.Models;
 using Microsoft.EntityFrameworkCore;
@@ -11,7 +10,7 @@ namespace CodeLearn.Identity.Services.Admin;
 
 public sealed class AdminUserService(
     IIdentityDbContext db,
-    IRedisCacheService redis) : IAdminUserService
+    ITokenService tokenService) : IAdminUserService
 {
     public async Task<PaginatedResult<UserDto>> GetUsersAsync(AdminUserFilterQuery query, CancellationToken ct = default)
     {
@@ -31,7 +30,8 @@ public sealed class AdminUserService(
 
         if (!string.IsNullOrWhiteSpace(query.Role))
         {
-            usersQuery = usersQuery.Where(u => u.Role == query.Role.Trim());
+            var role = query.Role.Trim().ToLowerInvariant();
+            usersQuery = usersQuery.Where(u => u.Role.ToLower() == role);
         }
 
         if (query.IsLocked.HasValue)
@@ -69,8 +69,8 @@ public sealed class AdminUserService(
 
         if (user.IsLocked)
         {
-            // Thu hồi ngay session trên Redis để tài khoản bị khóa mất hiệu lực tức thì (BR-02).
-            await redis.DeleteAsync($"session:{user.Id}");
+            // Thu hồi toàn bộ session và refresh token trên Redis để tài khoản bị khóa mất hiệu lực tức thì (BR-02).
+            await tokenService.RevokeSessionAsync(user.Id);
         }
 
         return user.ToDto();

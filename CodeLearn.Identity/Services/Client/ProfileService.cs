@@ -11,10 +11,19 @@ namespace CodeLearn.Identity.Services.Client;
 public sealed class ProfileService(
     IIdentityDbContext db,
     IPasswordHasher<User> passwordHasher,
-    IStorageService storageService) : IProfileService
+    IStorageService storageService,
+    ITokenService tokenService) : IProfileService
 {
     private const long MaxAvatarSizeBytes = 2 * 1024 * 1024;
-    private static readonly HashSet<string> AllowedExtensions = [".jpg", ".jpeg", ".png", ".webp"];
+
+    private static readonly Dictionary<string, string> AllowedExtensionsContentTypes = new(StringComparer.OrdinalIgnoreCase)
+    {
+        [".jpg"] = "image/jpeg",
+        [".jpeg"] = "image/jpeg",
+        [".png"] = "image/png",
+        [".webp"] = "image/webp"
+    };
+
     private static readonly HashSet<string> AllowedGenders = ["Male", "Female", "Other"];
 
     public async Task<UserDto> GetMeAsync(Guid userId, CancellationToken ct = default)
@@ -27,28 +36,47 @@ public sealed class ProfileService(
 
     public async Task<UserDto> UpdateMeAsync(Guid userId, UpdateProfileRequest request, CancellationToken ct = default)
     {
-        if (string.IsNullOrWhiteSpace(request.FullName))
-        {
-            throw new AppException("Họ tên không được để trống.", 400, "VALIDATION_ERROR");
-        }
+        var fullName = IdentityInputValidator.NormalizeAndValidateFullName(request.FullName);
+        var phoneNumber = IdentityInputValidator.NormalizeAndValidatePhoneNumber(request.PhoneNumber);
 
-        if (!string.IsNullOrWhiteSpace(request.Gender) && !AllowedGenders.Contains(request.Gender))
+        if (!string.IsNullOrWhiteSpace(request.Gender) && !AllowedGenders.Contains(request.Gender.Trim()))
         {
             throw new AppException("Giới tính phải thuộc giá trị Male, Female hoặc Other.", 400, "VALIDATION_ERROR");
+        }
+
+        if (request.DateOfBirth.HasValue)
+        {
+            var todayVn = DateOnly.FromDateTime(DateTime.UtcNow.AddHours(7));
+            if (request.DateOfBirth.Value < new DateOnly(1900, 1, 1) || request.DateOfBirth.Value > todayVn)
+            {
+                throw new AppException("Ngày sinh không hợp lệ.", 400, "VALIDATION_ERROR");
+            }
+        }
+
+        string? validatedAvatarUrl = null;
+        if (!string.IsNullOrWhiteSpace(request.AvatarUrl))
+        {
+            var trimmedUrl = request.AvatarUrl.Trim();
+            if (!Uri.TryCreate(trimmedUrl, UriKind.Absolute, out var uri) ||
+                (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
+            {
+                throw new AppException("AvatarUrl phải là URL http hoặc https hợp lệ.", 400, "VALIDATION_ERROR");
+            }
+            validatedAvatarUrl = trimmedUrl;
         }
 
         var user = await db.Users.FirstOrDefaultAsync(u => u.Id == userId, ct)
             ?? throw new NotFoundException("Không tìm thấy người dùng.", "USER_NOT_FOUND");
 
-        user.FullName = request.FullName.Trim();
-        user.PhoneNumber = string.IsNullOrWhiteSpace(request.PhoneNumber) ? null : request.PhoneNumber.Trim();
+        user.FullName = fullName;
+        user.PhoneNumber = phoneNumber;
         user.Gender = string.IsNullOrWhiteSpace(request.Gender) ? null : request.Gender.Trim();
         user.DateOfBirth = request.DateOfBirth;
         user.Bio = string.IsNullOrWhiteSpace(request.Bio) ? null : request.Bio.Trim();
 
         if (request.AvatarUrl is not null)
         {
-            user.AvatarUrl = string.IsNullOrWhiteSpace(request.AvatarUrl) ? null : request.AvatarUrl.Trim();
+            user.AvatarUrl = validatedAvatarUrl;
         }
 
         await db.SaveChangesAsync(ct);
@@ -68,29 +96,72 @@ public sealed class ProfileService(
             throw new AppException("Ảnh đại diện phải nhỏ hơn hoặc bằng 2MB.", 400, "INVALID_FILE_SIZE");
         }
 
-        var ext = Path.GetExtension(fileName).ToLowerInvariant();
-        if (!AllowedExtensions.Contains(ext))
+        var ext = Path.GetExtension(fileName ?? string.Empty).ToLowerInvariant();
+        if (!AllowedExtensionsContentTypes.TryGetValue(ext, out var canonicalContentType))
         {
             throw new AppException("Chỉ hỗ trợ định dạng ảnh .jpg, .jpeg, .png hoặc .webp.", 400, "INVALID_FILE_TYPE");
+        }
+
+        // Kiểm tra magic bytes thực tế để chặn tệp giả mạo đuôi ảnh (ví dụ HTML/SVG đổi tên thành .png).
+        if (!fileStream.CanSeek)
+        {
+            throw new AppException("Luồng tệp tải lên không hợp lệ.", 400, "INVALID_FILE_TYPE");
+        }
+
+        var headerBuf = new byte[12];
+        var readLen = await fileStream.ReadAsync(headerBuf, 0, headerBuf.Length, ct);
+        fileStream.Position = 0;
+
+        if (!IsValidImageSignature(headerBuf, readLen, ext))
+        {
+            throw new AppException("Nội dung tệp không khớp định dạng ảnh hợp lệ.", 400, "INVALID_FILE_TYPE");
         }
 
         var user = await db.Users.FirstOrDefaultAsync(u => u.Id == userId, ct)
             ?? throw new NotFoundException("Không tìm thấy người dùng.", "USER_NOT_FOUND");
 
+        var oldAvatarUrl = user.AvatarUrl;
         var objectName = $"avatars/{user.Id:N}-{DateTimeOffset.UtcNow.ToUnixTimeSeconds()}{ext}";
-        var url = await storageService.UploadFileAsync(fileStream, objectName, contentType, fileSize, ct);
+        var url = await storageService.UploadFileAsync(fileStream, objectName, canonicalContentType, fileSize, ct);
 
         user.AvatarUrl = url;
         await db.SaveChangesAsync(ct);
+
+        if (!string.IsNullOrWhiteSpace(oldAvatarUrl) && oldAvatarUrl != url)
+        {
+            try
+            {
+                await storageService.DeleteFileByUrlAsync(oldAvatarUrl, ct);
+            }
+            catch
+            {
+                // Bỏ qua lỗi xóa tệp cũ để không làm hỏng kết quả cập nhật đã lưu DB.
+            }
+        }
 
         return new UploadAvatarResponse(url);
     }
 
     public async Task ChangePasswordAsync(Guid userId, ChangePasswordRequest request, CancellationToken ct = default)
     {
-        if (string.IsNullOrWhiteSpace(request.NewPassword) || request.NewPassword.Length < 6)
+        if (string.IsNullOrEmpty(request.CurrentPassword))
         {
-            throw new AppException("Mật khẩu mới phải có ít nhất 6 ký tự.", 400, "VALIDATION_ERROR");
+            throw new AppException("Mật khẩu hiện tại không được để trống.", 400, "VALIDATION_ERROR");
+        }
+
+        if (request.CurrentPassword.Length > IdentityInputValidator.MaxPasswordLength)
+        {
+            throw new AppException(
+                $"Mật khẩu hiện tại không được vượt quá {IdentityInputValidator.MaxPasswordLength} ký tự.",
+                400,
+                "VALIDATION_ERROR");
+        }
+
+        IdentityInputValidator.ValidateNewPassword(request.NewPassword, "Mật khẩu mới");
+
+        if (request.CurrentPassword == request.NewPassword)
+        {
+            throw new AppException("Mật khẩu mới phải khác mật khẩu hiện tại.", 400, "SAME_PASSWORD");
         }
 
         var user = await db.Users.FirstOrDefaultAsync(u => u.Id == userId, ct)
@@ -104,5 +175,21 @@ public sealed class ProfileService(
 
         user.PasswordHash = passwordHasher.HashPassword(user, request.NewPassword);
         await db.SaveChangesAsync(ct);
+        await tokenService.RevokeSessionAsync(user.Id);
+    }
+
+    private static bool IsValidImageSignature(byte[] header, int length, string ext)
+    {
+        return ext switch
+        {
+            ".jpg" or ".jpeg" => length >= 3 && header[0] == 0xFF && header[1] == 0xD8 && header[2] == 0xFF,
+            ".png" => length >= 8 &&
+                      header[0] == 0x89 && header[1] == 0x50 && header[2] == 0x4E && header[3] == 0x47 &&
+                      header[4] == 0x0D && header[5] == 0x0A && header[6] == 0x1A && header[7] == 0x0A,
+            ".webp" => length >= 12 &&
+                       header[0] == 0x52 && header[1] == 0x49 && header[2] == 0x46 && header[3] == 0x46 &&
+                       header[8] == 0x57 && header[9] == 0x45 && header[10] == 0x42 && header[11] == 0x50,
+            _ => false
+        };
     }
 }

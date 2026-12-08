@@ -57,4 +57,30 @@ public sealed class MinioStorageService(
         var scheme = useSsl ? "https" : "http";
         return $"{scheme}://{endpoint}/{bucket}/{objectName}";
     }
+
+    public async Task DeleteFileByUrlAsync(string? fileUrl, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(fileUrl) || !Uri.TryCreate(fileUrl, UriKind.Absolute, out var uri))
+        {
+            return;
+        }
+
+        var bucket = configuration["MinIO:BucketName"] ?? "codelearn-media";
+        var bucketPrefix = $"/{bucket}/";
+        var path = uri.AbsolutePath;
+        var idx = path.IndexOf(bucketPrefix, StringComparison.Ordinal);
+        if (idx < 0)
+        {
+            return;
+        }
+
+        var objectName = Uri.UnescapeDataString(path[(idx + bucketPrefix.Length)..]);
+        if (string.IsNullOrWhiteSpace(objectName))
+        {
+            return;
+        }
+
+        await minioClient.RemoveObjectAsync(
+            new RemoveObjectArgs().WithBucket(bucket).WithObject(objectName), ct);
+    }
 }

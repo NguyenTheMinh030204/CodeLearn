@@ -11,5 +11,6 @@ public interface IAuthService
     Task<TokenResponse> RefreshTokenAsync(RefreshTokenRequest request, CancellationToken ct = default);
     Task LogoutAsync(Guid userId, LogoutRequest request, CancellationToken ct = default);
     Task ForgotPasswordAsync(ForgotPasswordRequest request, CancellationToken ct = default);
+    Task VerifyResetOtpAsync(VerifyResetOtpRequest request, CancellationToken ct = default);
     Task ResetPasswordAsync(ResetPasswordRequest request, CancellationToken ct = default);
 }

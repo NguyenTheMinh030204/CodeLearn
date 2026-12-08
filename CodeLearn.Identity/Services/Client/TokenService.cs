@@ -2,15 +2,22 @@ using System.IdentityModel.Tokens.Jwt;
 using System.Security.Claims;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using CodeLearn.Identity.Entities;
+using CodeLearn.Shared.Caching;
 using Microsoft.Extensions.Configuration;
 using Microsoft.IdentityModel.Tokens;
 
 namespace CodeLearn.Identity.Services.Client;
 
-public sealed class TokenService(IConfiguration configuration) : ITokenService
+public sealed class TokenService(
+    IConfiguration configuration,
+    IRedisCacheService redis) : ITokenService
 {
-    public (string Token, int ExpiresInSeconds) GenerateAccessToken(User user)
+    public string SessionKey(Guid userId) => $"session:{userId}";
+    public string RefreshKey(string tokenHash) => $"refresh:{tokenHash}";
+
+    public (string Token, int ExpiresInSeconds) GenerateAccessToken(User user, string sessionId)
     {
         var issuer = configuration["Jwt:Issuer"] ?? "CodeLearn.Api";
         var audience = configuration["Jwt:Audience"] ?? "CodeLearn.Client";
@@ -25,7 +32,8 @@ public sealed class TokenService(IConfiguration configuration) : ITokenService
             new(ClaimTypes.Email, user.Email),
             new(ClaimTypes.Name, user.FullName),
             new(ClaimTypes.Role, user.Role),
-            new("code", user.Code)
+            new("code", user.Code),
+            new("sid", sessionId)
         };
 
         var key = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(secretKey));
@@ -49,5 +57,96 @@ public sealed class TokenService(IConfiguration configuration) : ITokenService
             .Replace("+", "-")
             .Replace("/", "_")
             .TrimEnd('=');
+    }
+
+    public string HashToken(string rawToken) =>
+        Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(rawToken)));
+
+    public async Task StoreSessionAsync(User user, string sessionId, string refreshToken, TimeSpan ttl)
+    {
+        // Xóa refresh token của phiên cũ (nếu có) để tránh rác trên Redis khi đăng nhập đè.
+        await DeleteTrackedRefreshTokenAsync(user.Id);
+
+        var tokenHash = HashToken(refreshToken);
+        var sessionPayload = JsonSerializer.Serialize(new
+        {
+            userId = user.Id,
+            sessionId,
+            refreshTokenHash = tokenHash,
+            code = user.Code,
+            email = user.Email,
+            role = user.Role,
+            fullName = user.FullName,
+            loginAt = DateTimeOffset.UtcNow.ToOffset(TimeSpan.FromHours(7))
+        });
+
+        await redis.SetAsync(SessionKey(user.Id), sessionPayload, ttl);
+        await redis.SetAsync(RefreshKey(tokenHash), $"{user.Id}|{sessionId}", ttl);
+    }
+
+    public async Task<bool> IsSessionValidAsync(Guid userId, string sessionId)
+    {
+        var raw = await redis.GetAsync(SessionKey(userId));
+        if (string.IsNullOrWhiteSpace(raw))
+        {
+            return false;
+        }
+
+        try
+        {
+            using var doc = JsonDocument.Parse(raw);
+            return doc.RootElement.TryGetProperty("sessionId", out var prop) &&
+                   string.Equals(prop.GetString(), sessionId, StringComparison.Ordinal);
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+    }
+
+    public async Task RevokeSessionAsync(Guid userId, string? refreshToken = null)
+    {
+        await DeleteTrackedRefreshTokenAsync(userId);
+        await redis.DeleteAsync(SessionKey(userId));
+
+        if (!string.IsNullOrWhiteSpace(refreshToken))
+        {
+            var tokenHash = HashToken(refreshToken);
+            var rawValue = await redis.GetAsync(RefreshKey(tokenHash));
+            if (!string.IsNullOrWhiteSpace(rawValue))
+            {
+                var parts = rawValue.Split('|');
+                if (parts.Length == 2 && Guid.TryParse(parts[0], out var tokenUserId) && tokenUserId == userId)
+                {
+                    await redis.DeleteAsync(RefreshKey(tokenHash));
+                }
+            }
+        }
+    }
+
+    private async Task DeleteTrackedRefreshTokenAsync(Guid userId)
+    {
+        var raw = await redis.GetAsync(SessionKey(userId));
+        if (string.IsNullOrWhiteSpace(raw))
+        {
+            return;
+        }
+
+        try
+        {
+            using var doc = JsonDocument.Parse(raw);
+            if (doc.RootElement.TryGetProperty("refreshTokenHash", out var prop))
+            {
+                var oldHash = prop.GetString();
+                if (!string.IsNullOrWhiteSpace(oldHash))
+                {
+                    await redis.DeleteAsync(RefreshKey(oldHash));
+                }
+            }
+        }
+        catch (JsonException)
+        {
+            // Bỏ qua nếu payload cũ không hợp lệ.
+        }
     }
 }

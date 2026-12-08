@@ -8,4 +8,6 @@ public interface IStorageService
         string contentType,
         long size,
         CancellationToken ct = default);
+
+    Task DeleteFileByUrlAsync(string? fileUrl, CancellationToken ct = default);
 }

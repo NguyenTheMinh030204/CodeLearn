@@ -14,7 +14,7 @@ public sealed class GlobalExceptionHandler(ILogger<GlobalExceptionHandler> logge
     {
         var (statusCode, title, errorCode, detail) = exception switch
         {
-            AppException appEx => (appEx.StatusCode, "Yêu cầu không hợp lệ", appEx.ErrorCode, appEx.Message),
+            AppException appEx => (appEx.StatusCode, GetTitleForStatus(appEx.StatusCode), appEx.ErrorCode, appEx.Message),
             UnauthorizedAccessException => (StatusCodes.Status401Unauthorized, "Chưa xác thực", "UNAUTHORIZED", "Bạn cần đăng nhập để thực hiện thao tác này."),
             _ => (StatusCodes.Status500InternalServerError, "Lỗi hệ thống", "INTERNAL_SERVER_ERROR", "Đã xảy ra lỗi ngoài ý muốn trên máy chủ.")
         };
@@ -44,4 +44,16 @@ public sealed class GlobalExceptionHandler(ILogger<GlobalExceptionHandler> logge
         await httpContext.Response.WriteAsJsonAsync(problemDetails, cancellationToken);
         return true;
     }
+
+    private static string GetTitleForStatus(int statusCode) => statusCode switch
+    {
+        StatusCodes.Status400BadRequest => "Yêu cầu không hợp lệ",
+        StatusCodes.Status401Unauthorized => "Chưa xác thực",
+        StatusCodes.Status403Forbidden => "Không có quyền truy cập",
+        StatusCodes.Status404NotFound => "Không tìm thấy tài nguyên",
+        StatusCodes.Status409Conflict => "Xung đột dữ liệu",
+        StatusCodes.Status429TooManyRequests => "Quá nhiều yêu cầu",
+        StatusCodes.Status503ServiceUnavailable => "Dịch vụ tạm thời gián đoạn",
+        _ => "Lỗi hệ thống"
+    };
 }

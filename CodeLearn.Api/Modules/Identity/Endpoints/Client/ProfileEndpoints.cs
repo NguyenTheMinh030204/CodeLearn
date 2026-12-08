@@ -2,6 +2,7 @@ using System.Security.Claims;
 using CodeLearn.Identity.DTOs.Client;
 using CodeLearn.Identity.Services.Client;
 using CodeLearn.Shared.Exceptions;
+using Microsoft.AspNetCore.Mvc;
 
 namespace CodeLearn.Api.Modules.Identity.Endpoints.Client;
 
@@ -14,10 +15,17 @@ public static class ProfileEndpoints
             .RequireAuthorization();
 
         group.MapGet("/", async (ClaimsPrincipal user, IProfileService profileService, CancellationToken ct) =>
-            Results.Ok(await profileService.GetMeAsync(GetUserId(user), ct)));
+            Results.Ok(await profileService.GetMeAsync(GetUserId(user), ct)))
+            .Produces<UserDto>(StatusCodes.Status200OK)
+            .ProducesProblem(StatusCodes.Status401Unauthorized)
+            .ProducesProblem(StatusCodes.Status404NotFound);
 
         group.MapPut("/", async (ClaimsPrincipal user, UpdateProfileRequest req, IProfileService profileService, CancellationToken ct) =>
-            Results.Ok(await profileService.UpdateMeAsync(GetUserId(user), req, ct)));
+            Results.Ok(await profileService.UpdateMeAsync(GetUserId(user), req, ct)))
+            .Produces<UserDto>(StatusCodes.Status200OK)
+            .ProducesProblem(StatusCodes.Status400BadRequest)
+            .ProducesProblem(StatusCodes.Status401Unauthorized)
+            .ProducesProblem(StatusCodes.Status404NotFound);
 
         group.MapPost("/avatar", async (
             ClaimsPrincipal user,
@@ -34,7 +42,13 @@ public static class ProfileEndpoints
                 file.Length,
                 ct);
             return Results.Ok(result);
-        }).DisableAntiforgery();
+        })
+        .DisableAntiforgery()
+        .WithMetadata(new RequestSizeLimitAttribute(3 * 1024 * 1024))
+        .Produces<UploadAvatarResponse>(StatusCodes.Status200OK)
+        .ProducesProblem(StatusCodes.Status400BadRequest)
+        .ProducesProblem(StatusCodes.Status401Unauthorized)
+        .ProducesProblem(StatusCodes.Status404NotFound);
 
         group.MapPut("/password", async (
             ClaimsPrincipal user,
@@ -44,7 +58,11 @@ public static class ProfileEndpoints
         {
             await profileService.ChangePasswordAsync(GetUserId(user), req, ct);
             return Results.NoContent();
-        });
+        })
+        .Produces(StatusCodes.Status204NoContent)
+        .ProducesProblem(StatusCodes.Status400BadRequest)
+        .ProducesProblem(StatusCodes.Status401Unauthorized)
+        .ProducesProblem(StatusCodes.Status404NotFound);
 
         return app;
     }

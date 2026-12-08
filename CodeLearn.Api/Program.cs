@@ -1,18 +1,23 @@
 using System.Security.Claims;
 using System.Text;
+using System.Threading.RateLimiting;
 using CodeLearn.Api.Data;
 using CodeLearn.Api.Infrastructure.Serialization;
 using CodeLearn.Api.Infrastructure.Storage;
 using CodeLearn.Api.Middlewares;
 using CodeLearn.Api.Modules.Identity;
 using CodeLearn.Shared.Caching;
+using CodeLearn.Shared.Exceptions;
 using CodeLearn.Shared.Storage;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.Tokens;
 using Microsoft.OpenApi;
 using Minio;
 using StackExchange.Redis;
+
+LoadDotEnv();
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -38,8 +43,10 @@ builder.Services.AddScoped<IRedisCacheService, RedisCacheService>();
 
 // Đăng ký MinIO Object Storage.
 var minioEndpoint = builder.Configuration["MinIO:Endpoint"] ?? "localhost:9000";
-var minioAccessKey = builder.Configuration["MinIO:AccessKey"] ?? "codelearn";
-var minioSecretKey = builder.Configuration["MinIO:SecretKey"] ?? "Minh@030204";
+var minioAccessKey = builder.Configuration["MinIO:AccessKey"]
+    ?? throw new InvalidOperationException("Thiếu cấu hình MinIO:AccessKey.");
+var minioSecretKey = builder.Configuration["MinIO:SecretKey"]
+    ?? throw new InvalidOperationException("Thiếu cấu hình MinIO:SecretKey.");
 var minioUseSsl = builder.Configuration.GetValue<bool>("MinIO:UseSSL");
 builder.Services.AddSingleton<IMinioClient>(_ =>
     new MinioClient()
@@ -73,22 +80,76 @@ builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
         {
             OnTokenValidated = async context =>
             {
-                var userId = context.Principal?.FindFirstValue(ClaimTypes.NameIdentifier);
-                if (string.IsNullOrEmpty(userId))
+                var userIdRaw = context.Principal?.FindFirstValue(ClaimTypes.NameIdentifier);
+                var sessionId = context.Principal?.FindFirstValue("sid");
+                if (!Guid.TryParse(userIdRaw, out var parsedUserId) || string.IsNullOrEmpty(sessionId))
                 {
-                    context.Fail("Token thiếu thông tin định danh.");
+                    context.Fail("Token thiếu thông tin định danh phiên.");
                     return;
                 }
 
-                var redis = context.HttpContext.RequestServices.GetRequiredService<IRedisCacheService>();
-                if (!await redis.ExistsAsync($"session:{userId}"))
+                var tokenService = context.HttpContext.RequestServices.GetRequiredService<CodeLearn.Identity.Services.Client.ITokenService>();
+                try
                 {
-                    context.Fail("Phiên đăng nhập đã hết hạn hoặc bị thu hồi.");
+                    if (!await tokenService.IsSessionValidAsync(parsedUserId, sessionId))
+                    {
+                        context.Fail("Phiên đăng nhập đã hết hạn hoặc bị thu hồi.");
+                    }
+                }
+                catch (RedisException)
+                {
+                    throw new AppException(
+                        "Hệ thống phiên đăng nhập tạm thời gián đoạn.",
+                        StatusCodes.Status503ServiceUnavailable,
+                        "SERVICE_UNAVAILABLE");
                 }
             }
         };
     });
 builder.Services.AddAuthorization();
+
+var allowedOrigins = builder.Configuration.GetSection("Cors:AllowedOrigins").Get<string[]>()
+    ?? ["http://localhost:5173", "http://localhost:3000"];
+builder.Services.AddCors(options =>
+{
+    options.AddDefaultPolicy(policy =>
+    {
+        policy.WithOrigins(allowedOrigins)
+            .AllowAnyHeader()
+            .AllowAnyMethod();
+    });
+});
+
+builder.Services.AddRateLimiter(options =>
+{
+    options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+    options.OnRejected = async (context, ct) =>
+    {
+        var problem = new ProblemDetails
+        {
+            Status = StatusCodes.Status429TooManyRequests,
+            Title = "Quá nhiều yêu cầu",
+            Detail = "Bạn đã gửi quá nhiều yêu cầu trong thời gian ngắn. Vui lòng thử lại sau.",
+            Instance = context.HttpContext.Request.Path
+        };
+        problem.Extensions["errorCode"] = "RATE_LIMIT_EXCEEDED";
+        problem.Extensions["traceId"] = context.HttpContext.TraceIdentifier;
+
+        context.HttpContext.Response.StatusCode = StatusCodes.Status429TooManyRequests;
+        await context.HttpContext.Response.WriteAsJsonAsync(problem, ct);
+    };
+
+    options.AddPolicy("auth-sensitive", httpContext =>
+        RateLimitPartition.GetFixedWindowLimiter(
+            partitionKey: httpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+            factory: _ => new FixedWindowRateLimiterOptions
+            {
+                PermitLimit = 10,
+                Window = TimeSpan.FromMinutes(1),
+                QueueProcessingOrder = QueueProcessingOrder.OldestFirst,
+                QueueLimit = 0
+            }));
+});
 
 // Đăng ký các module nghiệp vụ.
 builder.Services.AddIdentityModule();
@@ -131,6 +192,8 @@ if (app.Environment.IsDevelopment())
 }
 
 app.UseHttpsRedirection();
+app.UseCors();
+app.UseRateLimiter();
 app.UseAuthentication();
 app.UseAuthorization();
 
@@ -154,3 +217,31 @@ app.MapIdentityEndpoints();
 await DataSeeder.SeedAsync(app.Services);
 
 app.Run();
+
+static void LoadDotEnv()
+{
+    var candidates = new[]
+    {
+        Path.Combine(Directory.GetCurrentDirectory(), ".env"),
+        Path.Combine(Directory.GetCurrentDirectory(), "..", ".env")
+    };
+
+    var envPath = candidates.FirstOrDefault(File.Exists);
+    if (envPath is null) return;
+
+    foreach (var rawLine in File.ReadAllLines(envPath))
+    {
+        var line = rawLine.Trim();
+        if (string.IsNullOrEmpty(line) || line.StartsWith('#')) continue;
+
+        var idx = line.IndexOf('=');
+        if (idx <= 0) continue;
+
+        var key = line[..idx].Trim();
+        var value = line[(idx + 1)..].Trim().Trim('"');
+        if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable(key)))
+        {
+            Environment.SetEnvironmentVariable(key, value);
+        }
+    }
+}

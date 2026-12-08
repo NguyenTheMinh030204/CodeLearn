@@ -24,23 +24,26 @@ public sealed class AuthService(
     private static readonly TimeSpan PendingRegisterTtl = TimeSpan.FromMinutes(15);
     private static readonly TimeSpan OtpCooldownTtl = TimeSpan.FromSeconds(60);
     private const int MaxOtpAttempts = 5;
+    private const int MaxOtpSendPerSession = 5;
 
     public async Task<RegisterResponse> RegisterAsync(RegisterRequest request, CancellationToken ct = default)
     {
-        if (string.IsNullOrWhiteSpace(request.FullName) || string.IsNullOrWhiteSpace(request.Email))
-        {
-            throw new AppException("Họ tên và email không được để trống.", 400, "VALIDATION_ERROR");
-        }
+        var fullName = IdentityInputValidator.NormalizeAndValidateFullName(request.FullName);
 
-        if (string.IsNullOrWhiteSpace(request.Password) || request.Password.Length < 6)
-        {
-            throw new AppException("Mật khẩu phải có ít nhất 6 ký tự.", 400, "VALIDATION_ERROR");
-        }
+        var email = IdentityInputValidator.NormalizeAndValidateEmail(request.Email);
+        IdentityInputValidator.ValidateNewPassword(request.Password, "Mật khẩu");
 
-        var email = request.Email.Trim().ToLowerInvariant();
         if (await db.Users.AnyAsync(u => u.Email == email, ct))
         {
             throw new ConflictException("Email này đã được đăng ký trên hệ thống.", "EMAIL_ALREADY_EXISTS");
+        }
+
+        // Chặn ghi đè thông tin đăng ký đang chờ xác thực để tránh lỗi chiếm quyền trước khi kích hoạt (Pre-hijacking).
+        if (await redis.ExistsAsync(PendingRegisterKey(email)))
+        {
+            throw new ConflictException(
+                "Email này đang chờ xác thực OTP. Vui lòng kiểm tra hộp thư hoặc sử dụng chức năng gửi lại mã OTP.",
+                "REGISTRATION_PENDING");
         }
 
         if (await redis.ExistsAsync(OtpCooldownKey("verify", email)))
@@ -49,7 +52,7 @@ public sealed class AuthService(
         }
 
         // Lưu tạm thông tin đăng ký vào Redis (TTL 15 phút), chỉ ghi vào bảng users khi xác thực OTP thành công.
-        var tempUser = new User { Email = email, FullName = request.FullName.Trim() };
+        var tempUser = new User { Email = email, FullName = fullName };
         var passwordHash = passwordHasher.HashPassword(tempUser, request.Password);
 
         var pending = JsonSerializer.Serialize(new PendingRegistrationEntry(
@@ -69,10 +72,12 @@ public sealed class AuthService(
 
     public async Task VerifyEmailAsync(VerifyEmailRequest request, CancellationToken ct = default)
     {
-        var email = request.Email.Trim().ToLowerInvariant();
+        var email = IdentityInputValidator.NormalizeAndValidateEmail(request.Email);
+        var otp = ValidateOtpFormat(request.Otp);
+
         if (await db.Users.AnyAsync(u => u.Email == email, ct))
         {
-            return;
+            throw new ConflictException("Email này đã được xác thực và đăng ký trên hệ thống.", "EMAIL_ALREADY_EXISTS");
         }
 
         var pendingJson = await redis.GetAsync(PendingRegisterKey(email));
@@ -83,7 +88,7 @@ public sealed class AuthService(
         var otpEntry = DeserializeEntry<OtpCacheEntry>(otpJson)
             ?? throw new AppException("Mã OTP đã hết hạn hoặc không tồn tại. Vui lòng gửi lại mã mới.", 400, "INVALID_OR_EXPIRED_OTP");
 
-        if (!VerifyHash(otpEntry.OtpHash, request.Otp))
+        if (!VerifyHash(otpEntry.OtpHash, otp))
         {
             await HandleFailedOtpAttemptAsync("verify", email, OtpKey("verify", email));
         }
@@ -100,25 +105,48 @@ public sealed class AuthService(
         };
 
         await db.Users.AddAsync(user, ct);
-        await db.SaveChangesAsync(ct);
+        try
+        {
+            await db.SaveChangesAsync(ct);
+        }
+        catch (DbUpdateException)
+        {
+            if (await db.Users.AsNoTracking().AnyAsync(u => u.Email == email, ct))
+            {
+                throw new ConflictException("Email này đã được xác thực và đăng ký trên hệ thống.", "EMAIL_ALREADY_EXISTS");
+            }
+
+            // Thử sinh lại mã Code nếu xảy ra xung đột hi hữu trên unique index code.
+            user.Code = GenerateUserCode();
+            await db.SaveChangesAsync(ct);
+        }
 
         await redis.DeleteAsync(PendingRegisterKey(email));
         await redis.DeleteAsync(OtpKey("verify", email));
         await redis.DeleteAsync(OtpCooldownKey("verify", email));
         await redis.DeleteAsync(OtpAttemptsKey("verify", email));
+        await redis.DeleteAsync(OtpSendCountKey("verify", email));
     }
 
     public async Task ResendOtpAsync(ResendOtpRequest request, CancellationToken ct = default)
     {
-        var email = request.Email.Trim().ToLowerInvariant();
+        var email = IdentityInputValidator.NormalizeAndValidateEmail(request.Email);
         if (await db.Users.AnyAsync(u => u.Email == email, ct))
         {
-            return;
+            throw new ConflictException("Email này đã được xác thực và đăng ký trên hệ thống.", "EMAIL_ALREADY_EXISTS");
         }
 
         if (!await redis.ExistsAsync(PendingRegisterKey(email)))
         {
             throw new AppException("Phiên đăng ký đã hết hạn, vui lòng đăng ký lại.", 400, "REGISTRATION_EXPIRED");
+        }
+
+        if (await HasExceededOtpSendLimitAsync("verify", email))
+        {
+            throw new AppException(
+                "Bạn đã vượt quá giới hạn 5 lần gửi mã OTP cho phiên đăng ký này. Vui lòng đợi phiên hết hạn để đăng ký lại.",
+                429,
+                "TOO_MANY_OTP_REQUESTS");
         }
 
         if (await redis.ExistsAsync(OtpCooldownKey("verify", email)))
@@ -131,7 +159,20 @@ public sealed class AuthService(
 
     public async Task<LoginResponse> LoginAsync(LoginRequest request, CancellationToken ct = default)
     {
-        var email = request.Email.Trim().ToLowerInvariant();
+        var email = IdentityInputValidator.NormalizeAndValidateEmail(request.Email);
+        if (string.IsNullOrEmpty(request.Password))
+        {
+            throw new AppException("Mật khẩu không được để trống.", 400, "VALIDATION_ERROR");
+        }
+
+        if (request.Password.Length > IdentityInputValidator.MaxPasswordLength)
+        {
+            throw new AppException(
+                $"Mật khẩu không được vượt quá {IdentityInputValidator.MaxPasswordLength} ký tự.",
+                400,
+                "VALIDATION_ERROR");
+        }
+
         var user = await db.Users.FirstOrDefaultAsync(u => u.Email == email, ct);
         if (user is null)
         {
@@ -146,9 +187,10 @@ public sealed class AuthService(
 
         EnsureUserCanAccess(user);
 
-        var (accessToken, expiresInSeconds) = tokenService.GenerateAccessToken(user);
+        var sessionId = Guid.NewGuid().ToString("N");
+        var (accessToken, expiresInSeconds) = tokenService.GenerateAccessToken(user, sessionId);
         var refreshToken = tokenService.GenerateRefreshToken();
-        await StoreSessionAndRefreshTokenAsync(user, refreshToken);
+        await tokenService.StoreSessionAsync(user, sessionId, refreshToken, GetRefreshTtl());
 
         return new LoginResponse(accessToken, refreshToken, expiresInSeconds, user.ToDto());
     }
@@ -160,42 +202,47 @@ public sealed class AuthService(
             throw new UnauthorizedException("Refresh token không hợp lệ.", "INVALID_REFRESH_TOKEN");
         }
 
-        var redisKey = RefreshKey(request.RefreshToken);
-        var userIdStr = await redis.GetAsync(redisKey);
-        if (!Guid.TryParse(userIdStr, out var userId))
+        // Dùng GETDEL atomic để chống race condition khi 2 request refresh gửi song song.
+        var tokenHash = tokenService.HashToken(request.RefreshToken.Trim());
+        var rawValue = await redis.GetAndDeleteAsync(tokenService.RefreshKey(tokenHash));
+        if (string.IsNullOrWhiteSpace(rawValue))
         {
             throw new UnauthorizedException("Phiên đăng nhập đã hết hạn hoặc không hợp lệ.", "INVALID_REFRESH_TOKEN");
         }
 
-        // Thu hồi refresh token cũ ngay khi sử dụng để chống dùng lại token bị lộ.
-        await redis.DeleteAsync(redisKey);
+        var parts = rawValue.Split('|');
+        if (parts.Length != 2 || !Guid.TryParse(parts[0], out var userId) || string.IsNullOrWhiteSpace(parts[1]))
+        {
+            throw new UnauthorizedException("Phiên đăng nhập không hợp lệ.", "INVALID_REFRESH_TOKEN");
+        }
+
+        var oldSessionId = parts[1];
+        if (!await tokenService.IsSessionValidAsync(userId, oldSessionId))
+        {
+            throw new UnauthorizedException("Phiên đăng nhập đã hết hạn hoặc bị thay thế.", "INVALID_REFRESH_TOKEN");
+        }
 
         var user = await db.Users.AsNoTracking().FirstOrDefaultAsync(u => u.Id == userId, ct)
             ?? throw new UnauthorizedException("Tài khoản không tồn tại.", "INVALID_REFRESH_TOKEN");
 
         EnsureUserCanAccess(user);
 
-        var (accessToken, expiresInSeconds) = tokenService.GenerateAccessToken(user);
+        var newSessionId = Guid.NewGuid().ToString("N");
+        var (accessToken, expiresInSeconds) = tokenService.GenerateAccessToken(user, newSessionId);
         var newRefreshToken = tokenService.GenerateRefreshToken();
-        await StoreSessionAndRefreshTokenAsync(user, newRefreshToken);
+        await tokenService.StoreSessionAsync(user, newSessionId, newRefreshToken, GetRefreshTtl());
 
         return new TokenResponse(accessToken, newRefreshToken, expiresInSeconds);
     }
 
     public async Task LogoutAsync(Guid userId, LogoutRequest request, CancellationToken ct = default)
     {
-        // Luôn xóa session của user hiện tại từ JWT, đồng thời thu hồi refreshToken nếu được gửi kèm.
-        await redis.DeleteAsync(SessionKey(userId));
-
-        if (!string.IsNullOrWhiteSpace(request.RefreshToken))
-        {
-            await redis.DeleteAsync(RefreshKey(request.RefreshToken));
-        }
+        await tokenService.RevokeSessionAsync(userId, request.RefreshToken);
     }
 
     public async Task ForgotPasswordAsync(ForgotPasswordRequest request, CancellationToken ct = default)
     {
-        var email = request.Email.Trim().ToLowerInvariant();
+        var email = IdentityInputValidator.NormalizeAndValidateEmail(request.Email);
         var exists = await db.Users.AsNoTracking().AnyAsync(u => u.Email == email, ct);
         if (!exists)
         {
@@ -203,25 +250,43 @@ public sealed class AuthService(
             return;
         }
 
-        if (!await redis.ExistsAsync(OtpCooldownKey("reset", email)))
+        if (!await redis.ExistsAsync(OtpCooldownKey("reset", email)) &&
+            !await HasExceededOtpSendLimitAsync("reset", email))
         {
             await IssueOtpAsync(email, "reset", "CodeLearn — Đặt lại mật khẩu", "Đặt lại mật khẩu", ct);
         }
     }
 
-    public async Task ResetPasswordAsync(ResetPasswordRequest request, CancellationToken ct = default)
+    public async Task VerifyResetOtpAsync(VerifyResetOtpRequest request, CancellationToken ct = default)
     {
-        if (string.IsNullOrWhiteSpace(request.NewPassword) || request.NewPassword.Length < 6)
+        var email = IdentityInputValidator.NormalizeAndValidateEmail(request.Email);
+        var otp = ValidateOtpFormat(request.Otp);
+
+        var otpKey = OtpKey("reset", email);
+        var rawJson = await redis.GetAsync(otpKey);
+        var entry = DeserializeEntry<OtpCacheEntry>(rawJson)
+            ?? throw new AppException("Mã OTP không tồn tại hoặc đã hết hạn.", 400, "INVALID_OR_EXPIRED_OTP");
+
+        if (!VerifyHash(entry.OtpHash, otp))
         {
-            throw new AppException("Mật khẩu mới phải có ít nhất 6 ký tự.", 400, "VALIDATION_ERROR");
+            await HandleFailedOtpAttemptAsync("reset", email, otpKey);
         }
 
-        var email = request.Email.Trim().ToLowerInvariant();
+        // Gia hạn nhẹ TTL lên 5 phút sau khi xác thực OTP hợp lệ để người dùng kịp nhập mật khẩu mới.
+        await redis.SetAsync(otpKey, rawJson!, TimeSpan.FromMinutes(5));
+    }
+
+    public async Task ResetPasswordAsync(ResetPasswordRequest request, CancellationToken ct = default)
+    {
+        var email = IdentityInputValidator.NormalizeAndValidateEmail(request.Email);
+        var otp = ValidateOtpFormat(request.Otp);
+        IdentityInputValidator.ValidateNewPassword(request.NewPassword, "Mật khẩu mới");
+
         var rawJson = await redis.GetAsync(OtpKey("reset", email));
         var entry = DeserializeEntry<OtpCacheEntry>(rawJson)
             ?? throw new AppException("Mã OTP không tồn tại hoặc đã hết hạn.", 400, "INVALID_OR_EXPIRED_OTP");
 
-        if (!VerifyHash(entry.OtpHash, request.Otp))
+        if (!VerifyHash(entry.OtpHash, otp))
         {
             await HandleFailedOtpAttemptAsync("reset", email, OtpKey("reset", email));
         }
@@ -231,8 +296,12 @@ public sealed class AuthService(
 
         user.PasswordHash = passwordHasher.HashPassword(user, request.NewPassword);
         await db.SaveChangesAsync(ct);
+
         await redis.DeleteAsync(OtpKey("reset", email));
+        await redis.DeleteAsync(OtpCooldownKey("reset", email));
         await redis.DeleteAsync(OtpAttemptsKey("reset", email));
+        await redis.DeleteAsync(OtpSendCountKey("reset", email));
+        await tokenService.RevokeSessionAsync(user.Id);
     }
 
     private async Task IssueOtpAsync(string email, string type, string subject, string purpose, CancellationToken ct)
@@ -246,29 +315,41 @@ public sealed class AuthService(
             HashOtp(otp),
             DateTimeOffset.UtcNow.ToOffset(TimeSpan.FromHours(7))));
 
+        // Gửi email trước khi ghi cooldown để tránh khóa người dùng nếu SMTP gặp sự cố.
+        await emailService.SendOtpEmailAsync(email, subject, otp, purpose, ct);
+
         await redis.SetAsync(OtpKey(type, email), payload, OtpTtl);
         await redis.SetAsync(OtpCooldownKey(type, email), "1", OtpCooldownTtl);
+        await redis.IncrementAsync(OtpSendCountKey(type, email), PendingRegisterTtl);
         await redis.DeleteAsync(OtpAttemptsKey(type, email));
-        await emailService.SendOtpEmailAsync(email, subject, otp, purpose, ct);
     }
 
-    private async Task StoreSessionAndRefreshTokenAsync(User user, string refreshToken)
+    private async Task<bool> HasExceededOtpSendLimitAsync(string type, string email)
+    {
+        var raw = await redis.GetAsync(OtpSendCountKey(type, email));
+        return int.TryParse(raw, out var count) && count >= MaxOtpSendPerSession;
+    }
+
+    private TimeSpan GetRefreshTtl()
     {
         var refreshDays = configuration.GetValue("Jwt:RefreshTokenExpirationDays", 7);
-        var ttl = TimeSpan.FromDays(refreshDays);
+        return TimeSpan.FromDays(refreshDays);
+    }
 
-        var sessionPayload = JsonSerializer.Serialize(new
+    private static string ValidateOtpFormat(string? rawOtp)
+    {
+        if (string.IsNullOrWhiteSpace(rawOtp))
         {
-            userId = user.Id,
-            code = user.Code,
-            email = user.Email,
-            role = user.Role,
-            fullName = user.FullName,
-            loginAt = DateTimeOffset.UtcNow.ToOffset(TimeSpan.FromHours(7))
-        });
+            throw new AppException("Mã OTP không được để trống.", 400, "VALIDATION_ERROR");
+        }
 
-        await redis.SetAsync(RefreshKey(refreshToken), user.Id.ToString(), ttl);
-        await redis.SetAsync(SessionKey(user.Id), sessionPayload, ttl);
+        var otp = rawOtp.Trim();
+        if (otp.Length != 6 || !otp.All(char.IsDigit))
+        {
+            throw new AppException("Mã OTP phải gồm đúng 6 chữ số.", 400, "VALIDATION_ERROR");
+        }
+
+        return otp;
     }
 
     private static void EnsureUserCanAccess(User user)
@@ -321,7 +402,7 @@ public sealed class AuthService(
     private sealed record PendingRegistrationEntry(string FullName, string Email, string PasswordHash, DateTimeOffset CreatedAt);
 
     private static string GenerateUserCode() =>
-        $"USR-{DateTimeOffset.UtcNow:yyMMdd}{RandomNumberGenerator.GetInt32(1000, 10000)}";
+        $"USR-{DateTimeOffset.UtcNow:yyMMdd}{RandomNumberGenerator.GetHexString(6)}";
 
     private async Task HandleFailedOtpAttemptAsync(string type, string email, string targetKeyToInvalidate)
     {
@@ -347,6 +428,5 @@ public sealed class AuthService(
     private static string OtpKey(string type, string email) => $"otp:{type}:{email}";
     private static string OtpCooldownKey(string type, string email) => $"otp:cooldown:{type}:{email}";
     private static string OtpAttemptsKey(string type, string email) => $"otp:attempts:{type}:{email}";
-    private static string RefreshKey(string token) => $"refresh:{token}";
-    private static string SessionKey(Guid userId) => $"session:{userId}";
+    private static string OtpSendCountKey(string type, string email) => $"otp:sends:{type}:{email}";
 }
