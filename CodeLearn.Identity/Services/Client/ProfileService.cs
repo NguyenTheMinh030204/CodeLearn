@@ -1,10 +1,12 @@
 using CodeLearn.Identity.Data;
 using CodeLearn.Identity.DTOs.Client;
 using CodeLearn.Identity.Entities;
+using CodeLearn.Shared.Caching;
 using CodeLearn.Shared.Exceptions;
 using CodeLearn.Shared.Storage;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
 
 namespace CodeLearn.Identity.Services.Client;
 
@@ -12,9 +14,13 @@ public sealed class ProfileService(
     IIdentityDbContext db,
     IPasswordHasher<User> passwordHasher,
     IStorageService storageService,
-    ITokenService tokenService) : IProfileService
+    ITokenService tokenService,
+    IRedisCacheService redis,
+    IConfiguration configuration) : IProfileService
 {
     private const long MaxAvatarSizeBytes = 2 * 1024 * 1024;
+    private const int DefaultChangePasswordMaxFailedAttempts = 5;
+    private const int DefaultChangePasswordFailWindowMinutes = 15;
 
     private static readonly Dictionary<string, string> AllowedExtensionsContentTypes = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -170,13 +176,45 @@ public sealed class ProfileService(
         var check = passwordHasher.VerifyHashedPassword(user, user.PasswordHash, request.CurrentPassword);
         if (check == PasswordVerificationResult.Failed)
         {
-            throw new AppException("Mật khẩu hiện tại không chính xác.", 400, "WRONG_CURRENT_PASSWORD");
+            await HandleFailedChangePasswordAttemptAsync(user.Id);
         }
 
         user.PasswordHash = passwordHasher.HashPassword(user, request.NewPassword);
         await db.SaveChangesAsync(ct);
+        await redis.DeleteAsync(ChangePasswordFailKey(user.Id));
         await tokenService.RevokeSessionAsync(user.Id);
     }
+
+    private async Task HandleFailedChangePasswordAttemptAsync(Guid userId)
+    {
+        var (maxAttempts, windowMinutes) = GetChangePasswordLockoutSettings();
+        var failKey = ChangePasswordFailKey(userId);
+        var attempts = await redis.IncrementAsync(failKey, TimeSpan.FromMinutes(windowMinutes));
+
+        if (attempts >= maxAttempts)
+        {
+            await redis.DeleteAsync(failKey);
+            await tokenService.RevokeSessionAsync(userId);
+            throw new AppException(
+                $"Bạn đã nhập sai mật khẩu hiện tại quá {maxAttempts} lần. Phiên đăng nhập đã bị thu hồi, vui lòng đăng nhập lại.",
+                429,
+                "TOO_MANY_PASSWORD_ATTEMPTS");
+        }
+
+        throw new AppException(
+            $"Mật khẩu hiện tại không chính xác. Bạn còn {maxAttempts - attempts} lần thử.",
+            400,
+            "WRONG_CURRENT_PASSWORD");
+    }
+
+    private (int MaxAttempts, int WindowMinutes) GetChangePasswordLockoutSettings()
+    {
+        var maxAttempts = Math.Max(1, configuration.GetValue("AuthSecurity:ChangePasswordMaxFailedAttempts", DefaultChangePasswordMaxFailedAttempts));
+        var windowMinutes = Math.Max(1, configuration.GetValue("AuthSecurity:ChangePasswordFailWindowMinutes", DefaultChangePasswordFailWindowMinutes));
+        return (maxAttempts, windowMinutes);
+    }
+
+    private static string ChangePasswordFailKey(Guid userId) => $"auth:changepwd:fail:{userId:N}";
 
     private static bool IsValidImageSignature(byte[] header, int length, string ext)
     {

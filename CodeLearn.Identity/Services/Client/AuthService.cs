@@ -25,6 +25,9 @@ public sealed class AuthService(
     private static readonly TimeSpan OtpCooldownTtl = TimeSpan.FromSeconds(60);
     private const int MaxOtpAttempts = 5;
     private const int MaxOtpSendPerSession = 5;
+    private const int DefaultLoginMaxFailedAttempts = 5;
+    private const int DefaultLoginFailWindowMinutes = 15;
+    private const int DefaultLoginLockoutMinutes = 15;
 
     public async Task<RegisterResponse> RegisterAsync(RegisterRequest request, CancellationToken ct = default)
     {
@@ -173,19 +176,22 @@ public sealed class AuthService(
                 "VALIDATION_ERROR");
         }
 
+        await EnsureLoginNotLockedAsync(email);
+
         var user = await db.Users.FirstOrDefaultAsync(u => u.Email == email, ct);
         if (user is null)
         {
-            throw new UnauthorizedException("Email hoặc mật khẩu không chính xác.", "INVALID_CREDENTIALS");
+            await HandleFailedLoginAttemptAsync(email);
         }
 
-        var verifyResult = passwordHasher.VerifyHashedPassword(user, user.PasswordHash, request.Password);
+        var verifyResult = passwordHasher.VerifyHashedPassword(user!, user!.PasswordHash, request.Password);
         if (verifyResult == PasswordVerificationResult.Failed)
         {
-            throw new UnauthorizedException("Email hoặc mật khẩu không chính xác.", "INVALID_CREDENTIALS");
+            await HandleFailedLoginAttemptAsync(email);
         }
 
         EnsureUserCanAccess(user);
+        await redis.DeleteAsync(LoginFailKey(email));
 
         var sessionId = Guid.NewGuid().ToString("N");
         var (accessToken, expiresInSeconds) = tokenService.GenerateAccessToken(user, sessionId);
@@ -301,6 +307,8 @@ public sealed class AuthService(
         await redis.DeleteAsync(OtpCooldownKey("reset", email));
         await redis.DeleteAsync(OtpAttemptsKey("reset", email));
         await redis.DeleteAsync(OtpSendCountKey("reset", email));
+        await redis.DeleteAsync(LoginLockKey(email));
+        await redis.DeleteAsync(LoginFailKey(email));
         await tokenService.RevokeSessionAsync(user.Id);
     }
 
@@ -424,9 +432,64 @@ public sealed class AuthService(
             "INVALID_OR_EXPIRED_OTP");
     }
 
+    private async Task EnsureLoginNotLockedAsync(string email)
+    {
+        var rawLockedUntil = await redis.GetAsync(LoginLockKey(email));
+        if (string.IsNullOrEmpty(rawLockedUntil))
+        {
+            return;
+        }
+
+        var (_, _, lockoutMinutes) = GetLoginLockoutSettings();
+        var remainingMinutes = lockoutMinutes;
+        if (long.TryParse(rawLockedUntil, out var lockedUntilUnix))
+        {
+            var remaining = DateTimeOffset.FromUnixTimeSeconds(lockedUntilUnix) - DateTimeOffset.UtcNow;
+            remainingMinutes = Math.Max(1, (int)Math.Ceiling(remaining.TotalMinutes));
+        }
+
+        throw new AppException(
+            $"Bạn đã nhập sai mật khẩu quá nhiều lần. Vui lòng thử lại sau {remainingMinutes} phút.",
+            429,
+            "TOO_MANY_LOGIN_ATTEMPTS");
+    }
+
+    // Tracks failures by normalized email (including unknown emails) to prevent account enumeration via lockout behavior.
+    private async Task HandleFailedLoginAttemptAsync(string email)
+    {
+        var (maxAttempts, windowMinutes, lockoutMinutes) = GetLoginLockoutSettings();
+        var failKey = LoginFailKey(email);
+        var attempts = await redis.IncrementAsync(failKey, TimeSpan.FromMinutes(windowMinutes));
+
+        if (attempts >= maxAttempts)
+        {
+            var lockoutDuration = TimeSpan.FromMinutes(lockoutMinutes);
+            var lockedUntilUnix = DateTimeOffset.UtcNow.Add(lockoutDuration).ToUnixTimeSeconds();
+            await redis.SetAsync(LoginLockKey(email), lockedUntilUnix.ToString(), lockoutDuration);
+            await redis.DeleteAsync(failKey);
+
+            throw new AppException(
+                $"Bạn đã nhập sai mật khẩu quá {maxAttempts} lần. Vui lòng thử lại sau {lockoutMinutes} phút.",
+                429,
+                "TOO_MANY_LOGIN_ATTEMPTS");
+        }
+
+        throw new UnauthorizedException("Email hoặc mật khẩu không chính xác.", "INVALID_CREDENTIALS");
+    }
+
+    private (int MaxAttempts, int WindowMinutes, int LockoutMinutes) GetLoginLockoutSettings()
+    {
+        var maxAttempts = Math.Max(1, configuration.GetValue("AuthSecurity:LoginMaxFailedAttempts", DefaultLoginMaxFailedAttempts));
+        var windowMinutes = Math.Max(1, configuration.GetValue("AuthSecurity:LoginFailWindowMinutes", DefaultLoginFailWindowMinutes));
+        var lockoutMinutes = Math.Max(1, configuration.GetValue("AuthSecurity:LoginLockoutMinutes", DefaultLoginLockoutMinutes));
+        return (maxAttempts, windowMinutes, lockoutMinutes);
+    }
+
     private static string PendingRegisterKey(string email) => $"pending:register:{email}";
     private static string OtpKey(string type, string email) => $"otp:{type}:{email}";
     private static string OtpCooldownKey(string type, string email) => $"otp:cooldown:{type}:{email}";
     private static string OtpAttemptsKey(string type, string email) => $"otp:attempts:{type}:{email}";
     private static string OtpSendCountKey(string type, string email) => $"otp:sends:{type}:{email}";
+    private static string LoginFailKey(string email) => $"auth:login:fail:{email}";
+    private static string LoginLockKey(string email) => $"auth:login:lock:{email}";
 }

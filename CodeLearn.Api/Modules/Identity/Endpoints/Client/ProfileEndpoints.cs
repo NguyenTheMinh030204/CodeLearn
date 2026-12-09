@@ -59,10 +59,12 @@ public static class ProfileEndpoints
             await profileService.ChangePasswordAsync(GetUserId(user), req, ct);
             return Results.NoContent();
         })
+        .RequireRateLimiting("auth-sensitive")
         .Produces(StatusCodes.Status204NoContent)
         .ProducesProblem(StatusCodes.Status400BadRequest)
         .ProducesProblem(StatusCodes.Status401Unauthorized)
-        .ProducesProblem(StatusCodes.Status404NotFound);
+        .ProducesProblem(StatusCodes.Status404NotFound)
+        .ProducesProblem(StatusCodes.Status429TooManyRequests);
 
         return app;
     }
