@@ -8,10 +8,7 @@ public sealed class CourseConfiguration : IEntityTypeConfiguration<Course>
 {
     public void Configure(EntityTypeBuilder<Course> builder)
     {
-        builder.ToTable("courses", t =>
-        {
-            t.HasCheckConstraint("ck_courses_level", "level IN ('Beginner', 'Intermediate', 'Advanced')");
-        });
+        builder.ToTable("courses");
 
         builder.HasKey(x => x.Id);
         builder.Property(x => x.Id).HasColumnName("id").HasDefaultValueSql("gen_random_uuid()");

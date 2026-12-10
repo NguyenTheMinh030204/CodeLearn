@@ -1,0 +1,146 @@
+namespace CodeLearn.Learning.DTOs.Client;
+
+public sealed record CategoryDto(
+    Guid Id,
+    string Code,
+    string Name,
+    string? Description,
+    string? ThumbnailUrl,
+    int DisplayOrder);
+
+public sealed record CourseFilterQuery(
+    string? Search = null,
+    Guid? CategoryId = null,
+    string? Level = null,
+    int Page = 1,
+    int PageSize = 12);
+
+public sealed record CourseListItemDto(
+    Guid Id,
+    Guid CategoryId,
+    string CategoryName,
+    string CategoryCode,
+    string Code,
+    string Title,
+    string Slug,
+    string? Description,
+    string? ThumbnailUrl,
+    string Level,
+    bool IsPublished,
+    int ChapterCount,
+    int LessonCount,
+    int CompletedLessonsCount,
+    int ProgressPercent,
+    bool IsEnrolled,
+    DateTimeOffset CreatedAt,
+    DateTimeOffset UpdatedAt);
+
+public sealed record LessonOutlineDto(
+    Guid Id,
+    string Title,
+    string Slug,
+    int? DurationMinutes,
+    int OrderIndex,
+    bool IsCompleted);
+
+public sealed record ChapterOutlineDto(
+    Guid Id,
+    Guid CourseId,
+    string Title,
+    string? Description,
+    int OrderIndex,
+    IReadOnlyList<LessonOutlineDto> Lessons);
+
+public sealed record CourseDetailDto(
+    Guid Id,
+    Guid CategoryId,
+    string CategoryName,
+    string CategoryCode,
+    string Code,
+    string Title,
+    string Slug,
+    string? Description,
+    string? ThumbnailUrl,
+    string Level,
+    bool IsPublished,
+    int ChapterCount,
+    int LessonCount,
+    int CompletedLessonsCount,
+    int ProgressPercent,
+    bool IsEnrolled,
+    DateTimeOffset CreatedAt,
+    DateTimeOffset UpdatedAt,
+    IReadOnlyList<ChapterOutlineDto> Chapters);
+
+public sealed record EnrollmentDto(
+    Guid UserId,
+    Guid CourseId,
+    DateTimeOffset EnrolledAt,
+    DateTimeOffset? CompletedAt);
+
+public sealed record LessonContentDto(
+    Guid Id,
+    Guid ChapterId,
+    string Title,
+    string Slug,
+    string ContentMarkdown,
+    string? VideoUrl,
+    int? DurationMinutes,
+    int OrderIndex,
+    bool IsPublished,
+    string EmbeddingStatus,
+    DateTimeOffset? LastEmbeddedAt);
+
+public sealed record LessonChapterSummaryDto(
+    Guid Id,
+    string Title,
+    int OrderIndex);
+
+public sealed record LessonCourseSummaryDto(
+    Guid Id,
+    string Title,
+    string Slug);
+
+public sealed record LearningResourceDto(
+    Guid Id,
+    Guid LessonId,
+    string Title,
+    string ResourceType,
+    string Url,
+    long? FileSizeBytes,
+    DateTimeOffset CreatedAt);
+
+public sealed record RelatedProblemDto(
+    Guid Id,
+    string Code,
+    string Title,
+    string Difficulty);
+
+public sealed record LessonDetailDto(
+    LessonContentDto Lesson,
+    LessonChapterSummaryDto Chapter,
+    LessonCourseSummaryDto Course,
+    bool IsEnrolled,
+    bool IsCompleted,
+    IReadOnlyList<LearningResourceDto> Resources,
+    IReadOnlyList<RelatedProblemDto> RelatedProblems,
+    Guid? PrevLessonId,
+    Guid? NextLessonId,
+    IReadOnlyList<ChapterOutlineDto> Chapters);
+
+public sealed record UpdateLessonProgressRequest(bool IsCompleted);
+
+public sealed record LessonProgressDto(
+    Guid UserId,
+    Guid LessonId,
+    bool IsCompleted,
+    DateTimeOffset? CompletedAt,
+    DateTimeOffset LastAccessedAt,
+    int CourseProgressPercent);
+
+public sealed record CourseProgressDto(
+    Guid CourseId,
+    int TotalLessons,
+    int CompletedLessons,
+    int ProgressPercent,
+    DateTimeOffset? CompletedAt);

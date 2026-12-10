@@ -1,0 +1,26 @@
+using CodeLearn.Learning.DTOs.Client;
+using CodeLearn.Learning.Entities;
+using Microsoft.EntityFrameworkCore;
+
+namespace CodeLearn.Learning.Data;
+
+public interface ILearningDbContext
+{
+    DbSet<Category> Categories { get; }
+    DbSet<Course> Courses { get; }
+    DbSet<Chapter> Chapters { get; }
+    DbSet<Lesson> Lessons { get; }
+    DbSet<LearningResource> LearningResources { get; }
+    DbSet<Enrollment> Enrollments { get; }
+    DbSet<LessonProgress> LessonProgresses { get; }
+
+    Task<IReadOnlyList<RelatedProblemDto>> GetPublishedRelatedProblemsAsync(Guid lessonId, CancellationToken ct = default);
+    Task<bool> HasRelatedProblemsAsync(Guid lessonId, CancellationToken ct = default);
+    Task<bool> CategoryHasProblemsAsync(Guid categoryId, CancellationToken ct = default);
+    Task ReplaceLessonEmbeddingsAsync(
+        Guid lessonId,
+        IReadOnlyList<(int ChunkIndex, string ChunkContent, float[] Embedding)> chunks,
+        CancellationToken ct = default);
+
+    Task<int> SaveChangesAsync(CancellationToken cancellationToken = default);
+}

@@ -18,7 +18,7 @@ namespace CodeLearn.Api.Migrations
         {
 #pragma warning disable 612, 618
             modelBuilder
-                .HasAnnotation("ProductVersion", "10.0.15")
+                .HasAnnotation("ProductVersion", "10.0.16")
                 .HasAnnotation("Relational:MaxIdentifierLength", 63);
 
             NpgsqlModelBuilderExtensions.HasPostgresExtension(modelBuilder, "vector");
@@ -1000,10 +1000,7 @@ namespace CodeLearn.Api.Migrations
                     b.HasIndex("Slug")
                         .IsUnique();
 
-                    b.ToTable("courses", null, t =>
-                        {
-                            t.HasCheckConstraint("ck_courses_level", "level IN ('Beginner', 'Intermediate', 'Advanced')");
-                        });
+                    b.ToTable("courses", (string)null);
                 });
 
             modelBuilder.Entity("CodeLearn.Learning.Entities.Enrollment", b =>

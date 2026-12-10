@@ -3,15 +3,18 @@ using CodeLearn.Analytics.Entities;
 using CodeLearn.Identity.Data;
 using CodeLearn.Identity.Entities;
 using CodeLearn.Judge.Entities;
+using CodeLearn.Learning.Data;
+using CodeLearn.Learning.DTOs.Client;
 using CodeLearn.Learning.Entities;
 using CodeLearn.Shared.Entities;
 using Microsoft.EntityFrameworkCore;
+using Pgvector;
 
 namespace CodeLearn.Api.Data;
 
 // Gom DbContext về CodeLearn.Api để nạp cấu hình từ cả 5 module, tránh phụ thuộc vòng tròn.
 public sealed class CodeLearnDbContext(DbContextOptions<CodeLearnDbContext> options)
-    : DbContext(options), IIdentityDbContext
+    : DbContext(options), IIdentityDbContext, ILearningDbContext
 {
     // Module Identity
     public DbSet<User> Users => Set<User>();
@@ -193,5 +196,50 @@ public sealed class CodeLearnDbContext(DbContextOptions<CodeLearnDbContext> opti
         }
 
         return base.SaveChangesAsync(cancellationToken);
+    }
+
+    public async Task<IReadOnlyList<RelatedProblemDto>> GetPublishedRelatedProblemsAsync(
+        Guid lessonId,
+        CancellationToken ct = default)
+    {
+        return await Problems
+            .AsNoTracking()
+            .Where(p => p.LessonId == lessonId && p.IsPublished)
+            .OrderBy(p => p.Code)
+            .Select(p => new RelatedProblemDto(p.Id, p.Code, p.Title, p.Difficulty))
+            .ToListAsync(ct);
+    }
+
+    public Task<bool> HasRelatedProblemsAsync(Guid lessonId, CancellationToken ct = default)
+        => Problems.AsNoTracking().AnyAsync(p => p.LessonId == lessonId, ct);
+
+    public Task<bool> CategoryHasProblemsAsync(Guid categoryId, CancellationToken ct = default)
+        => Problems.AsNoTracking().AnyAsync(p => p.CategoryId == categoryId, ct);
+
+    public async Task ReplaceLessonEmbeddingsAsync(
+        Guid lessonId,
+        IReadOnlyList<(int ChunkIndex, string ChunkContent, float[] Embedding)> chunks,
+        CancellationToken ct = default)
+    {
+        // Replace embeddings inside a transaction so existing vectors remain intact if persistence fails.
+        await using var tx = await Database.BeginTransactionAsync(ct);
+
+        await LessonEmbeddings
+            .Where(e => e.LessonId == lessonId)
+            .ExecuteDeleteAsync(ct);
+
+        var now = DateTimeOffset.UtcNow;
+        var entities = chunks.Select(c => new LessonEmbedding
+        {
+            LessonId = lessonId,
+            ChunkIndex = c.ChunkIndex,
+            ChunkContent = c.ChunkContent,
+            Embedding = new Vector(c.Embedding),
+            CreatedAt = now
+        });
+
+        await LessonEmbeddings.AddRangeAsync(entities, ct);
+        await base.SaveChangesAsync(ct);
+        await tx.CommitAsync(ct);
     }
 }

@@ -5,6 +5,7 @@ using CodeLearn.Api.Data;
 using CodeLearn.Api.Infrastructure;
 using CodeLearn.Api.Middlewares;
 using CodeLearn.Api.Modules.Identity;
+using CodeLearn.Api.Modules.Learning;
 using CodeLearn.Shared.Caching;
 using CodeLearn.Shared.Exceptions;
 using CodeLearn.Shared.Storage;
@@ -152,6 +153,7 @@ builder.Services.AddRateLimiter(options =>
 
 // Đăng ký các module nghiệp vụ.
 builder.Services.AddIdentityModule();
+builder.Services.AddLearningModule();
 
 builder.Services.AddProblemDetails();
 builder.Services.AddExceptionHandler<GlobalExceptionHandler>();
@@ -206,6 +208,7 @@ app.MapGet("/health", async (CodeLearnDbContext db, IConnectionMultiplexer redis
 .WithName("HealthCheck");
 
 app.MapIdentityEndpoints();
+app.MapLearningEndpoints();
 
 // Chạy seed dữ liệu khởi tạo (7 danh mục BR-15, ngôn ngữ BR-16, Admin mẫu) nếu bảng đã được tạo qua migration.
 await DataSeeder.SeedAsync(app.Services);
