@@ -2,7 +2,7 @@ using CodeLearn.Shared.Storage;
 using Minio;
 using Minio.DataModel.Args;
 
-namespace CodeLearn.Api.Infrastructure.Storage;
+namespace CodeLearn.Api.Infrastructure;
 
 public sealed class MinioStorageService(
     IMinioClient minioClient,

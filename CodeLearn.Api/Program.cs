@@ -2,8 +2,7 @@ using System.Security.Claims;
 using System.Text;
 using System.Threading.RateLimiting;
 using CodeLearn.Api.Data;
-using CodeLearn.Api.Infrastructure.Serialization;
-using CodeLearn.Api.Infrastructure.Storage;
+using CodeLearn.Api.Infrastructure;
 using CodeLearn.Api.Middlewares;
 using CodeLearn.Api.Modules.Identity;
 using CodeLearn.Shared.Caching;
@@ -156,11 +155,6 @@ builder.Services.AddIdentityModule();
 
 builder.Services.AddProblemDetails();
 builder.Services.AddExceptionHandler<GlobalExceptionHandler>();
-
-builder.Services.ConfigureHttpJsonOptions(options =>
-{
-    options.SerializerOptions.Converters.Add(new VietnamDateTimeOffsetJsonConverter());
-});
 
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen(options =>

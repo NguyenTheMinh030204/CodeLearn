@@ -8,6 +8,9 @@ services:
       POSTGRES_DB: codelearn_db
       POSTGRES_USER: codelearn
       POSTGRES_PASSWORD: Minh@030204
+      TZ: Asia/Ho_Chi_Minh
+      PGTZ: Asia/Ho_Chi_Minh
+    command: ["postgres", "-c", "timezone=Asia/Ho_Chi_Minh"]
     ports:
       - "5433:5432"
     volumes:
