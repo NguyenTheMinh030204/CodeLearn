@@ -20,7 +20,6 @@ public interface IAdminLearningService
         Guid courseId,
         AdminCourseEnrollmentFilterQuery query,
         CancellationToken ct = default);
-    Task RemoveCourseEnrollmentAsync(Guid courseId, Guid userId, CancellationToken ct = default);
 
     Task<IReadOnlyList<AdminChapterDto>> GetChaptersAsync(Guid? courseId, CancellationToken ct = default);
     Task<AdminChapterDto> CreateChapterAsync(UpsertChapterRequest request, CancellationToken ct = default);

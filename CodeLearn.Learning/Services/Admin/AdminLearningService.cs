@@ -439,17 +439,6 @@ public sealed class AdminLearningService(
         return items;
     }
 
-    public async Task RemoveCourseEnrollmentAsync(Guid courseId, Guid userId, CancellationToken ct = default)
-    {
-        var enrollment = await db.Enrollments
-            .FirstOrDefaultAsync(e => e.CourseId == courseId && e.UserId == userId, ct)
-            ?? throw new NotFoundException("Học viên chưa đăng ký khóa học này.", "ENROLLMENT_NOT_FOUND");
-
-        // Only removes the enrollment record; historical lesson progress is preserved if the learner re-enrolls later.
-        db.Enrollments.Remove(enrollment);
-        await db.SaveChangesAsync(ct);
-    }
-
     private async Task<AdminCourseDto> MapAdminCourseByIdAsync(Guid courseId, CancellationToken ct)
     {
         return await db.Courses

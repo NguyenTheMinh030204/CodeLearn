@@ -210,9 +210,6 @@ app.MapGet("/health", async (CodeLearnDbContext db, IConnectionMultiplexer redis
 app.MapIdentityEndpoints();
 app.MapLearningEndpoints();
 
-// Chạy seed dữ liệu khởi tạo (7 danh mục BR-15, ngôn ngữ BR-16, Admin mẫu) nếu bảng đã được tạo qua migration.
-await DataSeeder.SeedAsync(app.Services);
-
 app.Run();
 
 static void LoadDotEnv()
