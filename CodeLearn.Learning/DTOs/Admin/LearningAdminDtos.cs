@@ -40,6 +40,7 @@ public sealed record AdminCourseDto(
     bool IsPublished,
     int ChapterCount,
     int LessonCount,
+    int EnrolledCount,
     DateTimeOffset CreatedAt,
     DateTimeOffset UpdatedAt,
     DateTimeOffset? DeletedAt);
@@ -111,3 +112,38 @@ public sealed record UpsertResourceRequest(
     string ResourceType,
     string Url,
     long? FileSizeBytes);
+
+public sealed record AdminLearningResourceDto(
+    Guid Id,
+    Guid LessonId,
+    string LessonTitle,
+    string Title,
+    string ResourceType,
+    string Url,
+    long? FileSizeBytes,
+    DateTimeOffset CreatedAt);
+
+public sealed record UpdatePublishStatusRequest(bool IsPublished);
+
+public sealed record UploadThumbnailResponse(string ThumbnailUrl);
+
+public sealed record EnrolledLearnerSummary(
+    Guid UserId,
+    string FullName,
+    string Email,
+    string? AvatarUrl);
+
+public sealed record AdminCourseEnrollmentFilterQuery(
+    string? Search = null,
+    string? Status = null);
+
+public sealed record AdminCourseEnrollmentDto(
+    Guid UserId,
+    string FullName,
+    string Email,
+    string? AvatarUrl,
+    DateTimeOffset EnrolledAt,
+    DateTimeOffset? CompletedAt,
+    int CompletedLessonsCount,
+    int TotalLessonsCount,
+    int ProgressPercent);

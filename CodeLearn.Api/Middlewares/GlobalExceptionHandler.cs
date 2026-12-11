@@ -15,6 +15,7 @@ public sealed class GlobalExceptionHandler(ILogger<GlobalExceptionHandler> logge
         var (statusCode, title, errorCode, detail) = exception switch
         {
             AppException appEx => (appEx.StatusCode, GetTitleForStatus(appEx.StatusCode), appEx.ErrorCode, appEx.Message),
+            BadHttpRequestException badReqEx => (badReqEx.StatusCode, GetTitleForStatus(badReqEx.StatusCode), "INVALID_REQUEST", "Yêu cầu hoặc tham số truyền lên không hợp lệ."),
             UnauthorizedAccessException => (StatusCodes.Status401Unauthorized, "Chưa xác thực", "UNAUTHORIZED", "Bạn cần đăng nhập để thực hiện thao tác này."),
             _ => (StatusCodes.Status500InternalServerError, "Lỗi hệ thống", "INTERNAL_SERVER_ERROR", "Đã xảy ra lỗi ngoài ý muốn trên máy chủ.")
         };

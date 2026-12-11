@@ -5,6 +5,7 @@ using CodeLearn.Learning.DTOs.Admin;
 using CodeLearn.Learning.DTOs.Client;
 using CodeLearn.Learning.Entities;
 using CodeLearn.Shared.Exceptions;
+using CodeLearn.Shared.Storage;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Npgsql;
@@ -14,10 +15,22 @@ namespace CodeLearn.Learning.Services.Admin;
 public sealed class AdminLearningService(
     ILearningDbContext db,
     IConfiguration configuration,
+    IStorageService storageService,
     HttpClient httpClient) : IAdminLearningService
 {
     private const int EmbeddingDimensions = 768;
     private const int MaxChunkChars = 1000;
+    private const long MaxThumbnailSizeBytes = 5 * 1024 * 1024;
+    // Offset used inside a transaction to avoid transient unique-index collisions while swapping/shifting order indices.
+    private const int TempOrderOffset = 1_000_000;
+
+    private static readonly Dictionary<string, string> AllowedThumbnailContentTypes = new(StringComparer.OrdinalIgnoreCase)
+    {
+        [".jpg"] = "image/jpeg",
+        [".jpeg"] = "image/jpeg",
+        [".png"] = "image/png",
+        [".webp"] = "image/webp"
+    };
 
     // 2.8. Quản trị Danh mục
     public async Task<IReadOnlyList<AdminCategoryDto>> GetCategoriesAsync(CancellationToken ct = default)
@@ -194,6 +207,7 @@ public sealed class AdminLearningService(
                 c.IsPublished,
                 c.Chapters.Count,
                 c.Chapters.SelectMany(ch => ch.Lessons).Count(),
+                c.Enrollments.Count,
                 c.CreatedAt,
                 c.UpdatedAt,
                 c.DeletedAt))
@@ -237,6 +251,7 @@ public sealed class AdminLearningService(
             course.IsPublished,
             0,
             0,
+            0,
             course.CreatedAt,
             course.UpdatedAt,
             course.DeletedAt);
@@ -270,7 +285,8 @@ public sealed class AdminLearningService(
             .Select(c => new
             {
                 ChapterCount = c.Chapters.Count,
-                LessonCount = c.Chapters.SelectMany(ch => ch.Lessons).Count()
+                LessonCount = c.Chapters.SelectMany(ch => ch.Lessons).Count(),
+                EnrolledCount = c.Enrollments.Count
             })
             .FirstAsync(ct);
 
@@ -287,9 +303,21 @@ public sealed class AdminLearningService(
             course.IsPublished,
             stats.ChapterCount,
             stats.LessonCount,
+            stats.EnrolledCount,
             course.CreatedAt,
             course.UpdatedAt,
             course.DeletedAt);
+    }
+
+    public async Task<AdminCourseDto> UpdateCoursePublishAsync(Guid courseId, bool isPublished, CancellationToken ct = default)
+    {
+        var course = await db.Courses.FirstOrDefaultAsync(c => c.Id == courseId && c.DeletedAt == null, ct)
+            ?? throw new NotFoundException("Không tìm thấy khóa học.", "COURSE_NOT_FOUND");
+
+        course.IsPublished = isPublished;
+        await db.SaveChangesAsync(ct);
+
+        return await MapAdminCourseByIdAsync(courseId, ct);
     }
 
     public async Task SoftDeleteCourseAsync(Guid courseId, CancellationToken ct = default)
@@ -303,6 +331,148 @@ public sealed class AdminLearningService(
             course.IsPublished = false;
             await db.SaveChangesAsync(ct);
         }
+    }
+
+    public async Task<AdminCourseDto> RestoreCourseAsync(Guid courseId, CancellationToken ct = default)
+    {
+        var course = await db.Courses.FirstOrDefaultAsync(c => c.Id == courseId, ct)
+            ?? throw new NotFoundException("Không tìm thấy khóa học.", "COURSE_NOT_FOUND");
+
+        if (course.DeletedAt is not null)
+        {
+            course.DeletedAt = null;
+            await db.SaveChangesAsync(ct);
+        }
+
+        return await MapAdminCourseByIdAsync(courseId, ct);
+    }
+
+    public async Task<IReadOnlyList<AdminCourseEnrollmentDto>> GetCourseEnrollmentsAsync(
+        Guid courseId,
+        AdminCourseEnrollmentFilterQuery query,
+        CancellationToken ct = default)
+    {
+        var courseExists = await db.Courses.AsNoTracking().AnyAsync(c => c.Id == courseId, ct);
+        if (!courseExists)
+        {
+            throw new NotFoundException("Không tìm thấy khóa học.", "COURSE_NOT_FOUND");
+        }
+
+        var enrollmentsQuery = db.Enrollments
+            .AsNoTracking()
+            .Where(e => e.CourseId == courseId);
+
+        if (!string.IsNullOrWhiteSpace(query.Status))
+        {
+            var normalizedStatus = query.Status.Trim().ToLowerInvariant();
+            if (normalizedStatus == "completed")
+            {
+                enrollmentsQuery = enrollmentsQuery.Where(e => e.CompletedAt != null);
+            }
+            else if (normalizedStatus == "in_progress")
+            {
+                enrollmentsQuery = enrollmentsQuery.Where(e => e.CompletedAt == null);
+            }
+        }
+
+        var enrollments = await enrollmentsQuery
+            .OrderByDescending(e => e.EnrolledAt)
+            .ToListAsync(ct);
+
+        if (enrollments.Count == 0)
+        {
+            return [];
+        }
+
+        var userIds = enrollments.Select(e => e.UserId).Distinct().ToList();
+        var userMap = await db.GetEnrolledLearnerSummariesAsync(userIds, ct);
+
+        var totalLessons = await db.Lessons
+            .AsNoTracking()
+            .CountAsync(l => l.IsPublished && l.Chapter.CourseId == courseId, ct);
+
+        var completedCounts = await db.LessonProgresses
+            .AsNoTracking()
+            .Where(lp =>
+                lp.IsCompleted &&
+                lp.Lesson.IsPublished &&
+                lp.Lesson.Chapter.CourseId == courseId &&
+                userIds.Contains(lp.UserId))
+            .GroupBy(lp => lp.UserId)
+            .Select(g => new { UserId = g.Key, Count = g.Count() })
+            .ToListAsync(ct);
+        var completedMap = completedCounts.ToDictionary(x => x.UserId, x => x.Count);
+
+        var search = query.Search?.Trim();
+        var items = new List<AdminCourseEnrollmentDto>(enrollments.Count);
+
+        foreach (var e in enrollments)
+        {
+            userMap.TryGetValue(e.UserId, out var learner);
+            var fullName = learner?.FullName ?? "Người dùng";
+            var email = learner?.Email ?? string.Empty;
+
+            if (!string.IsNullOrWhiteSpace(search) &&
+                !fullName.Contains(search, StringComparison.OrdinalIgnoreCase) &&
+                !email.Contains(search, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            var completedLessons = completedMap.GetValueOrDefault(e.UserId, 0);
+            var progressPercent = totalLessons > 0
+                ? (int)Math.Round(completedLessons * 100.0 / totalLessons, MidpointRounding.AwayFromZero)
+                : 0;
+
+            items.Add(new AdminCourseEnrollmentDto(
+                e.UserId,
+                fullName,
+                email,
+                learner?.AvatarUrl,
+                e.EnrolledAt,
+                e.CompletedAt,
+                completedLessons,
+                totalLessons,
+                Math.Clamp(progressPercent, 0, 100)));
+        }
+
+        return items;
+    }
+
+    public async Task RemoveCourseEnrollmentAsync(Guid courseId, Guid userId, CancellationToken ct = default)
+    {
+        var enrollment = await db.Enrollments
+            .FirstOrDefaultAsync(e => e.CourseId == courseId && e.UserId == userId, ct)
+            ?? throw new NotFoundException("Học viên chưa đăng ký khóa học này.", "ENROLLMENT_NOT_FOUND");
+
+        // Only removes the enrollment record; historical lesson progress is preserved if the learner re-enrolls later.
+        db.Enrollments.Remove(enrollment);
+        await db.SaveChangesAsync(ct);
+    }
+
+    private async Task<AdminCourseDto> MapAdminCourseByIdAsync(Guid courseId, CancellationToken ct)
+    {
+        return await db.Courses
+            .AsNoTracking()
+            .Where(c => c.Id == courseId)
+            .Select(c => new AdminCourseDto(
+                c.Id,
+                c.CategoryId,
+                c.Category.Name,
+                c.Code,
+                c.Title,
+                c.Slug,
+                c.Description,
+                c.ThumbnailUrl,
+                c.Level,
+                c.IsPublished,
+                c.Chapters.Count,
+                c.Chapters.SelectMany(ch => ch.Lessons).Count(),
+                c.Enrollments.Count,
+                c.CreatedAt,
+                c.UpdatedAt,
+                c.DeletedAt))
+            .FirstAsync(ct);
     }
 
     // 2.10. Quản trị Chương học
@@ -336,7 +506,7 @@ public sealed class AdminLearningService(
     public async Task<AdminChapterDto> CreateChapterAsync(UpsertChapterRequest request, CancellationToken ct = default)
     {
         var (courseTitle, title, description, orderIndex) =
-            await ValidateChapterRequestAsync(null, request, ct);
+            await ValidateChapterRequestAsync(request, ct);
 
         var chapter = new Chapter
         {
@@ -346,11 +516,26 @@ public sealed class AdminLearningService(
             OrderIndex = orderIndex
         };
 
-        db.Chapters.Add(chapter);
-        await SaveWithUniqueConflictHandlingAsync(
-            "Thứ tự chương (orderIndex) đã tồn tại trong khóa học này.",
-            "DUPLICATE_ORDER_INDEX",
-            ct);
+        var hasConflict = await db.Chapters
+            .AsNoTracking()
+            .AnyAsync(ch => ch.CourseId == request.CourseId && ch.OrderIndex == orderIndex, ct);
+
+        if (!hasConflict)
+        {
+            db.Chapters.Add(chapter);
+            await SaveWithUniqueConflictHandlingAsync(
+                "Thứ tự chương (orderIndex) đã tồn tại trong khóa học này.",
+                "DUPLICATE_ORDER_INDEX",
+                ct);
+        }
+        else
+        {
+            await using var tx = await db.Database.BeginTransactionAsync(ct);
+            await ShiftChaptersFromOrderAsync(request.CourseId, orderIndex, excludeChapterId: null, ct);
+            db.Chapters.Add(chapter);
+            await db.SaveChangesAsync(ct);
+            await tx.CommitAsync(ct);
+        }
 
         return new AdminChapterDto(
             chapter.Id,
@@ -373,17 +558,67 @@ public sealed class AdminLearningService(
             ?? throw new NotFoundException("Không tìm thấy chương học.", "CHAPTER_NOT_FOUND");
 
         var (courseTitle, title, description, orderIndex) =
-            await ValidateChapterRequestAsync(chapterId, request, ct);
+            await ValidateChapterRequestAsync(request, ct);
 
-        chapter.CourseId = request.CourseId;
+        var sameCourse = chapter.CourseId == request.CourseId;
+        var oldOrderIndex = chapter.OrderIndex;
+
         chapter.Title = title;
         chapter.Description = description;
-        chapter.OrderIndex = orderIndex;
 
-        await SaveWithUniqueConflictHandlingAsync(
-            "Thứ tự chương (orderIndex) đã tồn tại trong khóa học này.",
-            "DUPLICATE_ORDER_INDEX",
-            ct);
+        if (sameCourse && oldOrderIndex == orderIndex)
+        {
+            await db.SaveChangesAsync(ct);
+        }
+        else if (sameCourse)
+        {
+            var conflictingChapter = await db.Chapters
+                .FirstOrDefaultAsync(ch =>
+                    ch.CourseId == request.CourseId &&
+                    ch.OrderIndex == orderIndex &&
+                    ch.Id != chapterId, ct);
+
+            if (conflictingChapter is null)
+            {
+                chapter.OrderIndex = orderIndex;
+                await db.SaveChangesAsync(ct);
+            }
+            else
+            {
+                await using var tx = await db.Database.BeginTransactionAsync(ct);
+                conflictingChapter.OrderIndex = oldOrderIndex + TempOrderOffset;
+                await db.SaveChangesAsync(ct);
+
+                chapter.OrderIndex = orderIndex;
+                await db.SaveChangesAsync(ct);
+
+                conflictingChapter.OrderIndex = oldOrderIndex;
+                await db.SaveChangesAsync(ct);
+                await tx.CommitAsync(ct);
+            }
+        }
+        else
+        {
+            var hasConflict = await db.Chapters
+                .AsNoTracking()
+                .AnyAsync(ch => ch.CourseId == request.CourseId && ch.OrderIndex == orderIndex, ct);
+
+            if (!hasConflict)
+            {
+                chapter.CourseId = request.CourseId;
+                chapter.OrderIndex = orderIndex;
+                await db.SaveChangesAsync(ct);
+            }
+            else
+            {
+                await using var tx = await db.Database.BeginTransactionAsync(ct);
+                await ShiftChaptersFromOrderAsync(request.CourseId, orderIndex, excludeChapterId: chapterId, ct);
+                chapter.CourseId = request.CourseId;
+                chapter.OrderIndex = orderIndex;
+                await db.SaveChangesAsync(ct);
+                await tx.CommitAsync(ct);
+            }
+        }
 
         var lessonCount = await db.Lessons.AsNoTracking().CountAsync(l => l.ChapterId == chapterId, ct);
 
@@ -471,11 +706,26 @@ public sealed class AdminLearningService(
             LastEmbeddedAt = null
         };
 
-        db.Lessons.Add(lesson);
-        await SaveWithUniqueConflictHandlingAsync(
-            "Thứ tự bài học (orderIndex) đã tồn tại trong chương này.",
-            "DUPLICATE_ORDER_INDEX",
-            ct);
+        var hasConflict = await db.Lessons
+            .AsNoTracking()
+            .AnyAsync(l => l.ChapterId == request.ChapterId && l.OrderIndex == orderIndex, ct);
+
+        if (!hasConflict)
+        {
+            db.Lessons.Add(lesson);
+            await SaveWithUniqueConflictHandlingAsync(
+                "Thứ tự bài học (orderIndex) đã tồn tại trong chương này.",
+                "DUPLICATE_ORDER_INDEX",
+                ct);
+        }
+        else
+        {
+            await using var tx = await db.Database.BeginTransactionAsync(ct);
+            await ShiftLessonsFromOrderAsync(request.ChapterId, orderIndex, excludeLessonId: null, ct);
+            db.Lessons.Add(lesson);
+            await db.SaveChangesAsync(ct);
+            await tx.CommitAsync(ct);
+        }
 
         return new AdminLessonDto(
             lesson.Id,
@@ -508,14 +758,14 @@ public sealed class AdminLearningService(
             await ValidateLessonRequestAsync(lessonId, request, ct);
 
         var contentChanged = !string.Equals(lesson.ContentMarkdown, contentMarkdown, StringComparison.Ordinal);
+        var sameChapter = lesson.ChapterId == request.ChapterId;
+        var oldOrderIndex = lesson.OrderIndex;
 
-        lesson.ChapterId = request.ChapterId;
         lesson.Title = title;
         lesson.Slug = slug;
         lesson.ContentMarkdown = contentMarkdown;
         lesson.VideoUrl = videoUrl;
         lesson.DurationMinutes = durationMinutes;
-        lesson.OrderIndex = orderIndex;
         lesson.IsPublished = request.IsPublished;
 
         if (contentChanged)
@@ -523,10 +773,59 @@ public sealed class AdminLearningService(
             lesson.EmbeddingStatus = "Pending";
         }
 
-        await SaveWithUniqueConflictHandlingAsync(
-            "Thứ tự bài học (orderIndex) đã tồn tại trong chương này.",
-            "DUPLICATE_ORDER_INDEX",
-            ct);
+        if (sameChapter && oldOrderIndex == orderIndex)
+        {
+            await db.SaveChangesAsync(ct);
+        }
+        else if (sameChapter)
+        {
+            var conflictingLesson = await db.Lessons
+                .FirstOrDefaultAsync(l =>
+                    l.ChapterId == request.ChapterId &&
+                    l.OrderIndex == orderIndex &&
+                    l.Id != lessonId, ct);
+
+            if (conflictingLesson is null)
+            {
+                lesson.OrderIndex = orderIndex;
+                await db.SaveChangesAsync(ct);
+            }
+            else
+            {
+                await using var tx = await db.Database.BeginTransactionAsync(ct);
+                conflictingLesson.OrderIndex = oldOrderIndex + TempOrderOffset;
+                await db.SaveChangesAsync(ct);
+
+                lesson.OrderIndex = orderIndex;
+                await db.SaveChangesAsync(ct);
+
+                conflictingLesson.OrderIndex = oldOrderIndex;
+                await db.SaveChangesAsync(ct);
+                await tx.CommitAsync(ct);
+            }
+        }
+        else
+        {
+            var hasConflict = await db.Lessons
+                .AsNoTracking()
+                .AnyAsync(l => l.ChapterId == request.ChapterId && l.OrderIndex == orderIndex, ct);
+
+            if (!hasConflict)
+            {
+                lesson.ChapterId = request.ChapterId;
+                lesson.OrderIndex = orderIndex;
+                await db.SaveChangesAsync(ct);
+            }
+            else
+            {
+                await using var tx = await db.Database.BeginTransactionAsync(ct);
+                await ShiftLessonsFromOrderAsync(request.ChapterId, orderIndex, excludeLessonId: lessonId, ct);
+                lesson.ChapterId = request.ChapterId;
+                lesson.OrderIndex = orderIndex;
+                await db.SaveChangesAsync(ct);
+                await tx.CommitAsync(ct);
+            }
+        }
 
         return new AdminLessonDto(
             lesson.Id,
@@ -545,6 +844,37 @@ public sealed class AdminLearningService(
             lesson.LastEmbeddedAt,
             lesson.CreatedAt,
             lesson.UpdatedAt);
+    }
+
+    public async Task<AdminLessonDto> UpdateLessonPublishAsync(Guid lessonId, bool isPublished, CancellationToken ct = default)
+    {
+        var lesson = await db.Lessons.FirstOrDefaultAsync(l => l.Id == lessonId && l.Chapter.Course.DeletedAt == null, ct)
+            ?? throw new NotFoundException("Không tìm thấy bài học.", "LESSON_NOT_FOUND");
+
+        lesson.IsPublished = isPublished;
+        await db.SaveChangesAsync(ct);
+
+        return await db.Lessons
+            .AsNoTracking()
+            .Where(l => l.Id == lessonId)
+            .Select(l => new AdminLessonDto(
+                l.Id,
+                l.ChapterId,
+                l.Chapter.Title,
+                l.Chapter.CourseId,
+                l.Chapter.Course.Title,
+                l.Title,
+                l.Slug,
+                l.ContentMarkdown,
+                l.VideoUrl,
+                l.DurationMinutes,
+                l.OrderIndex,
+                l.IsPublished,
+                l.EmbeddingStatus,
+                l.LastEmbeddedAt,
+                l.CreatedAt,
+                l.UpdatedAt))
+            .FirstAsync(ct);
     }
 
     public async Task DeleteLessonAsync(Guid lessonId, CancellationToken ct = default)
@@ -622,7 +952,7 @@ public sealed class AdminLearningService(
     }
 
     // 2.13. Quản trị Tài liệu đính kèm
-    public async Task<IReadOnlyList<LearningResourceDto>> GetResourcesAsync(Guid? lessonId, CancellationToken ct = default)
+    public async Task<IReadOnlyList<AdminLearningResourceDto>> GetResourcesAsync(Guid? lessonId, CancellationToken ct = default)
     {
         var resourcesQuery = db.LearningResources
             .AsNoTracking()
@@ -635,9 +965,10 @@ public sealed class AdminLearningService(
 
         return await resourcesQuery
             .OrderByDescending(r => r.CreatedAt)
-            .Select(r => new LearningResourceDto(
+            .Select(r => new AdminLearningResourceDto(
                 r.Id,
                 r.LessonId,
+                r.Lesson.Title,
                 r.Title,
                 r.ResourceType,
                 r.Url,
@@ -646,11 +977,11 @@ public sealed class AdminLearningService(
             .ToListAsync(ct);
     }
 
-    public async Task<LearningResourceDto> CreateResourceAsync(
+    public async Task<AdminLearningResourceDto> CreateResourceAsync(
         UpsertResourceRequest request,
         CancellationToken ct = default)
     {
-        var (title, resourceType, url, fileSizeBytes) = await ValidateResourceRequestAsync(request, ct);
+        var (lessonTitle, title, resourceType, url, fileSizeBytes) = await ValidateResourceRequestAsync(request, ct);
 
         var resource = new LearningResource
         {
@@ -665,9 +996,10 @@ public sealed class AdminLearningService(
         db.LearningResources.Add(resource);
         await db.SaveChangesAsync(ct);
 
-        return new LearningResourceDto(
+        return new AdminLearningResourceDto(
             resource.Id,
             resource.LessonId,
+            lessonTitle,
             resource.Title,
             resource.ResourceType,
             resource.Url,
@@ -675,7 +1007,7 @@ public sealed class AdminLearningService(
             resource.CreatedAt);
     }
 
-    public async Task<LearningResourceDto> UpdateResourceAsync(
+    public async Task<AdminLearningResourceDto> UpdateResourceAsync(
         Guid resourceId,
         UpsertResourceRequest request,
         CancellationToken ct = default)
@@ -683,7 +1015,7 @@ public sealed class AdminLearningService(
         var resource = await db.LearningResources.FirstOrDefaultAsync(r => r.Id == resourceId, ct)
             ?? throw new NotFoundException("Không tìm thấy tài liệu đính kèm.", "RESOURCE_NOT_FOUND");
 
-        var (title, resourceType, url, fileSizeBytes) = await ValidateResourceRequestAsync(request, ct);
+        var (lessonTitle, title, resourceType, url, fileSizeBytes) = await ValidateResourceRequestAsync(request, ct);
 
         resource.LessonId = request.LessonId;
         resource.Title = title;
@@ -693,9 +1025,10 @@ public sealed class AdminLearningService(
 
         await db.SaveChangesAsync(ct);
 
-        return new LearningResourceDto(
+        return new AdminLearningResourceDto(
             resource.Id,
             resource.LessonId,
+            lessonTitle,
             resource.Title,
             resource.ResourceType,
             resource.Url,
@@ -710,6 +1043,45 @@ public sealed class AdminLearningService(
 
         db.LearningResources.Remove(resource);
         await db.SaveChangesAsync(ct);
+    }
+
+    // 2.14. Tải ảnh thumbnail lên Object Storage (MinIO)
+    public async Task<UploadThumbnailResponse> UploadThumbnailAsync(
+        Stream fileStream,
+        string fileName,
+        string contentType,
+        long fileSize,
+        CancellationToken ct = default)
+    {
+        if (fileSize <= 0 || fileSize > MaxThumbnailSizeBytes)
+        {
+            throw new AppException("Ảnh thumbnail phải nhỏ hơn hoặc bằng 5MB.", 400, "INVALID_FILE_SIZE");
+        }
+
+        var ext = Path.GetExtension(fileName ?? string.Empty).ToLowerInvariant();
+        if (!AllowedThumbnailContentTypes.TryGetValue(ext, out var canonicalContentType))
+        {
+            throw new AppException("Chỉ hỗ trợ định dạng ảnh .jpg, .jpeg, .png hoặc .webp.", 400, "INVALID_FILE_TYPE");
+        }
+
+        // Validate actual file header bytes to reject disguised non-image uploads.
+        if (!fileStream.CanSeek)
+        {
+            throw new AppException("Luồng tệp tải lên không hợp lệ.", 400, "INVALID_FILE_TYPE");
+        }
+
+        var headerBuf = new byte[12];
+        var readLen = await fileStream.ReadAsync(headerBuf, 0, headerBuf.Length, ct);
+        fileStream.Position = 0;
+
+        if (!IsValidImageSignature(headerBuf, readLen, ext))
+        {
+            throw new AppException("Nội dung tệp không khớp định dạng ảnh hợp lệ.", 400, "INVALID_FILE_TYPE");
+        }
+
+        var objectName = $"thumbnails/{Guid.NewGuid():N}-{DateTimeOffset.UtcNow.ToUnixTimeSeconds()}{ext}";
+        var url = await storageService.UploadFileAsync(fileStream, objectName, canonicalContentType, fileSize, ct);
+        return new UploadThumbnailResponse(url);
     }
 
     private async Task<(string CategoryName, string Code, string Title, string Slug, string? Description, string? ThumbnailUrl, string Level)>
@@ -748,8 +1120,72 @@ public sealed class AdminLearningService(
         return (category.Name, code, title, slug, description, thumbnailUrl, level);
     }
 
+    private async Task ShiftChaptersFromOrderAsync(
+        Guid courseId,
+        int fromOrderIndex,
+        Guid? excludeChapterId,
+        CancellationToken ct)
+    {
+        var chaptersToShift = await db.Chapters
+            .Where(ch =>
+                ch.CourseId == courseId &&
+                ch.OrderIndex >= fromOrderIndex &&
+                (!excludeChapterId.HasValue || ch.Id != excludeChapterId.Value))
+            .OrderByDescending(ch => ch.OrderIndex)
+            .ToListAsync(ct);
+
+        if (chaptersToShift.Count == 0)
+        {
+            return;
+        }
+
+        foreach (var item in chaptersToShift)
+        {
+            item.OrderIndex += TempOrderOffset;
+        }
+        await db.SaveChangesAsync(ct);
+
+        foreach (var item in chaptersToShift)
+        {
+            item.OrderIndex = item.OrderIndex - TempOrderOffset + 1;
+        }
+        await db.SaveChangesAsync(ct);
+    }
+
+    private async Task ShiftLessonsFromOrderAsync(
+        Guid chapterId,
+        int fromOrderIndex,
+        Guid? excludeLessonId,
+        CancellationToken ct)
+    {
+        var lessonsToShift = await db.Lessons
+            .Where(l =>
+                l.ChapterId == chapterId &&
+                l.OrderIndex >= fromOrderIndex &&
+                (!excludeLessonId.HasValue || l.Id != excludeLessonId.Value))
+            .OrderByDescending(l => l.OrderIndex)
+            .ToListAsync(ct);
+
+        if (lessonsToShift.Count == 0)
+        {
+            return;
+        }
+
+        foreach (var item in lessonsToShift)
+        {
+            item.OrderIndex += TempOrderOffset;
+        }
+        await db.SaveChangesAsync(ct);
+
+        foreach (var item in lessonsToShift)
+        {
+            item.OrderIndex = item.OrderIndex - TempOrderOffset + 1;
+        }
+        await db.SaveChangesAsync(ct);
+    }
+
     private async Task<(string CourseTitle, string Title, string? Description, int OrderIndex)>
-        ValidateChapterRequestAsync(Guid? excludeChapterId, UpsertChapterRequest request, CancellationToken ct)
+        ValidateChapterRequestAsync(UpsertChapterRequest request, CancellationToken ct)
     {
         var course = await db.Courses
             .AsNoTracking()
@@ -761,20 +1197,6 @@ public sealed class AdminLearningService(
         var title = LearningInputValidator.ValidateRequiredText(request.Title, "Tên chương học");
         var description = LearningInputValidator.ValidateOptionalDescription(request.Description);
         var orderIndex = LearningInputValidator.ValidatePositiveOrder(request.OrderIndex, "Thứ tự chương");
-
-        var duplicateOrder = await db.Chapters
-            .AsNoTracking()
-            .AnyAsync(ch =>
-                ch.CourseId == request.CourseId &&
-                ch.OrderIndex == orderIndex &&
-                (!excludeChapterId.HasValue || ch.Id != excludeChapterId.Value), ct);
-
-        if (duplicateOrder)
-        {
-            throw new ConflictException(
-                $"Thứ tự chương {orderIndex} đã tồn tại trong khóa học này.",
-                "DUPLICATE_ORDER_INDEX");
-        }
 
         return (course.Title, title, description, orderIndex);
     }
@@ -813,41 +1235,25 @@ public sealed class AdminLearningService(
             throw new ConflictException($"Slug bài học '{slug}' đã tồn tại trong khóa học này.", "DUPLICATE_SLUG");
         }
 
-        var duplicateOrder = await db.Lessons
-            .AsNoTracking()
-            .AnyAsync(l =>
-                l.ChapterId == request.ChapterId &&
-                l.OrderIndex == orderIndex &&
-                (!excludeLessonId.HasValue || l.Id != excludeLessonId.Value), ct);
-
-        if (duplicateOrder)
-        {
-            throw new ConflictException(
-                $"Thứ tự bài học {orderIndex} đã tồn tại trong chương này.",
-                "DUPLICATE_ORDER_INDEX");
-        }
-
         return ((chapter.CourseId, chapter.CourseTitle, chapter.Title), title, slug, contentMarkdown, videoUrl, durationMinutes, orderIndex);
     }
 
-    private async Task<(string Title, string ResourceType, string Url, long? FileSizeBytes)>
+    private async Task<(string LessonTitle, string Title, string ResourceType, string Url, long? FileSizeBytes)>
         ValidateResourceRequestAsync(UpsertResourceRequest request, CancellationToken ct)
     {
-        var lessonExists = await db.Lessons
+        var lessonTitle = await db.Lessons
             .AsNoTracking()
-            .AnyAsync(l => l.Id == request.LessonId && l.Chapter.Course.DeletedAt == null, ct);
-
-        if (!lessonExists)
-        {
-            throw new NotFoundException("Không tìm thấy bài học.", "LESSON_NOT_FOUND");
-        }
+            .Where(l => l.Id == request.LessonId && l.Chapter.Course.DeletedAt == null)
+            .Select(l => l.Title)
+            .FirstOrDefaultAsync(ct)
+            ?? throw new NotFoundException("Không tìm thấy bài học.", "LESSON_NOT_FOUND");
 
         var title = LearningInputValidator.ValidateRequiredText(request.Title, "Tiêu đề tài liệu");
         var resourceType = LearningInputValidator.ValidateResourceType(request.ResourceType);
         var url = LearningInputValidator.ValidateRequiredHttpUrl(request.Url, "Đường dẫn tài liệu");
         var fileSizeBytes = LearningInputValidator.ValidateOptionalFileSize(request.FileSizeBytes);
 
-        return (title, resourceType, url, fileSizeBytes);
+        return (lessonTitle, title, resourceType, url, fileSizeBytes);
     }
 
     private async Task SaveWithUniqueConflictHandlingAsync(string message, string errorCode, CancellationToken ct)
@@ -956,5 +1362,20 @@ public sealed class AdminLearningService(
         }
 
         return chunks;
+    }
+
+    private static bool IsValidImageSignature(byte[] header, int length, string ext)
+    {
+        return ext switch
+        {
+            ".jpg" or ".jpeg" => length >= 3 && header[0] == 0xFF && header[1] == 0xD8 && header[2] == 0xFF,
+            ".png" => length >= 8 &&
+                      header[0] == 0x89 && header[1] == 0x50 && header[2] == 0x4E && header[3] == 0x47 &&
+                      header[4] == 0x0D && header[5] == 0x0A && header[6] == 0x1A && header[7] == 0x0A,
+            ".webp" => length >= 12 &&
+                       header[0] == 0x52 && header[1] == 0x49 && header[2] == 0x46 && header[3] == 0x46 &&
+                       header[8] == 0x57 && header[9] == 0x45 && header[10] == 0x42 && header[11] == 0x50,
+            _ => false
+        };
     }
 }

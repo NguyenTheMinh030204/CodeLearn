@@ -81,6 +81,23 @@ public static class LearningEndpoints
             .ProducesProblem(StatusCodes.Status403Forbidden)
             .ProducesProblem(StatusCodes.Status404NotFound);
 
+        lessonsGroup.MapPost("/{lessonId:guid}/heartbeat", async (
+            Guid lessonId,
+            LessonHeartbeatRequest? req,
+            ClaimsPrincipal user,
+            ILearningService learningService,
+            CancellationToken ct) =>
+            Results.Ok(await learningService.RecordLessonHeartbeatAsync(
+                GetRequiredUserId(user),
+                IsAdmin(user),
+                lessonId,
+                req ?? new LessonHeartbeatRequest(),
+                ct)))
+            .Produces<LessonHeartbeatDto>(StatusCodes.Status200OK)
+            .ProducesProblem(StatusCodes.Status401Unauthorized)
+            .ProducesProblem(StatusCodes.Status403Forbidden)
+            .ProducesProblem(StatusCodes.Status404NotFound);
+
         lessonsGroup.MapPut("/{lessonId:guid}/progress", async (
             Guid lessonId,
             UpdateLessonProgressRequest req,

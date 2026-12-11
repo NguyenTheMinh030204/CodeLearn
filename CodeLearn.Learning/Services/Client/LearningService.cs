@@ -1,7 +1,9 @@
+using System.Text.Json;
 using CodeLearn.Learning.Data;
 using CodeLearn.Learning.DTOs.Client;
 using CodeLearn.Learning.Entities;
 using CodeLearn.Learning.Services.Admin;
+using CodeLearn.Shared.Caching;
 using CodeLearn.Shared.Exceptions;
 using CodeLearn.Shared.Models;
 using Microsoft.EntityFrameworkCore;
@@ -9,8 +11,14 @@ using Npgsql;
 
 namespace CodeLearn.Learning.Services.Client;
 
-public sealed class LearningService(ILearningDbContext db) : ILearningService
+public sealed class LearningService(
+    ILearningDbContext db,
+    IRedisCacheService cache) : ILearningService
 {
+    private const int MaxHeartbeatCreditSeconds = 20;
+    private static readonly TimeSpan StudySessionTtl = TimeSpan.FromDays(7);
+
+    private sealed record LessonStudySessionState(int AccumulatedSeconds, long LastHeartbeatUnixSeconds);
     public async Task<IReadOnlyList<CategoryDto>> GetCategoriesAsync(CancellationToken ct = default)
     {
         return await db.Categories
@@ -56,6 +64,17 @@ public sealed class LearningService(ILearningDbContext db) : ILearningService
         {
             var levelLower = normalizedLevel.ToLowerInvariant();
             coursesQuery = coursesQuery.Where(c => c.Level.ToLower() == levelLower);
+        }
+
+        if (query.EnrolledOnly)
+        {
+            if (!currentUserId.HasValue)
+            {
+                return PaginatedResult<CourseListItemDto>.Create([], 0, query.Page, query.PageSize);
+            }
+
+            var uid = currentUserId.Value;
+            coursesQuery = coursesQuery.Where(c => db.Enrollments.Any(e => e.UserId == uid && e.CourseId == c.Id));
         }
 
         var total = await coursesQuery.CountAsync(ct);
@@ -222,6 +241,16 @@ public sealed class LearningService(ILearningDbContext db) : ILearningService
             completedLessonIds = completedIds.ToHashSet();
         }
 
+        var orderedCourseLessonIds = course.Chapters
+            .SelectMany(ch => ch.Lessons)
+            .Select(l => l.Id)
+            .ToList();
+
+        var lockedLessonIds = ComputeLockedLessonIds(
+            orderedCourseLessonIds,
+            completedLessonIds,
+            bypassLock: !isEnrolled);
+
         var chapters = course.Chapters
             .Select(ch => new ChapterOutlineDto(
                 ch.Id,
@@ -235,7 +264,8 @@ public sealed class LearningService(ILearningDbContext db) : ILearningService
                     l.Slug,
                     l.DurationMinutes,
                     l.OrderIndex,
-                    completedLessonIds.Contains(l.Id))).ToList()))
+                    completedLessonIds.Contains(l.Id),
+                    lockedLessonIds.Contains(l.Id))).ToList()))
             .ToList();
 
         var totalLessons = chapters.Sum(ch => ch.Lessons.Count);
@@ -334,6 +364,7 @@ public sealed class LearningService(ILearningDbContext db) : ILearningService
                 l.LastEmbeddedAt,
                 Chapter = new LessonChapterSummaryDto(l.Chapter.Id, l.Chapter.Title, l.Chapter.OrderIndex),
                 CourseId = l.Chapter.CourseId,
+                CourseCategoryId = l.Chapter.Course.CategoryId,
                 CourseTitle = l.Chapter.Course.Title,
                 CourseSlug = l.Chapter.Course.Slug,
                 CourseIsPublished = l.Chapter.Course.IsPublished,
@@ -403,6 +434,37 @@ public sealed class LearningService(ILearningDbContext db) : ILearningService
             .ToListAsync(ct))
             .ToHashSet();
 
+        var orderedLessonIds = courseChaptersRaw
+            .SelectMany(ch => ch.Lessons)
+            .Select(l => l.Id)
+            .ToList();
+
+        var lockedLessonIds = ComputeLockedLessonIds(
+            orderedLessonIds,
+            completedLessonIds,
+            bypassLock: isAdmin);
+
+        if (!isAdmin && lockedLessonIds.Contains(lessonId))
+        {
+            throw new ForbiddenException(
+                "Bạn cần hoàn thành bài học trước đó để mở khóa bài học này.",
+                "LESSON_LOCKED");
+        }
+
+        var now = DateTimeOffset.UtcNow;
+        var isCompleted = completedLessonIds.Contains(lessonId);
+        var minStudySeconds = isAdmin ? 0 : CalculateMinimumStudySeconds(lessonInfo.DurationMinutes);
+        var remainingStudySeconds = 0;
+
+        if (!isAdmin && !isCompleted)
+        {
+            var studyState = await LoadStudySessionAsync(userId, lessonId);
+            var accumulated = studyState?.AccumulatedSeconds ?? 0;
+            // Reset anchor timestamp on page open/reload so away time is never credited.
+            await SaveStudySessionAsync(userId, lessonId, new LessonStudySessionState(accumulated, now.ToUnixTimeSeconds()));
+            remainingStudySeconds = Math.Max(0, minStudySeconds - accumulated);
+        }
+
         var chapters = courseChaptersRaw
             .Select(ch => new ChapterOutlineDto(
                 ch.Id,
@@ -416,12 +478,8 @@ public sealed class LearningService(ILearningDbContext db) : ILearningService
                     l.Slug,
                     l.DurationMinutes,
                     l.OrderIndex,
-                    completedLessonIds.Contains(l.Id))).ToList()))
-            .ToList();
-
-        var orderedLessonIds = chapters
-            .SelectMany(ch => ch.Lessons)
-            .Select(l => l.Id)
+                    completedLessonIds.Contains(l.Id),
+                    lockedLessonIds.Contains(l.Id))).ToList()))
             .ToList();
 
         var currentIndex = orderedLessonIds.IndexOf(lessonId);
@@ -446,14 +504,91 @@ public sealed class LearningService(ILearningDbContext db) : ILearningService
                 lessonInfo.EmbeddingStatus,
                 lessonInfo.LastEmbeddedAt),
             lessonInfo.Chapter,
-            new LessonCourseSummaryDto(lessonInfo.CourseId, lessonInfo.CourseTitle, lessonInfo.CourseSlug),
+            new LessonCourseSummaryDto(
+                lessonInfo.CourseId,
+                lessonInfo.CourseCategoryId,
+                lessonInfo.CourseTitle,
+                lessonInfo.CourseSlug),
             isEnrolled,
-            completedLessonIds.Contains(lessonId),
+            isCompleted,
             lessonInfo.Resources,
             relatedProblems,
             prevLessonId,
             nextLessonId,
-            chapters);
+            chapters,
+            minStudySeconds,
+            remainingStudySeconds);
+    }
+
+    public async Task<LessonHeartbeatDto> RecordLessonHeartbeatAsync(
+        Guid userId,
+        bool isAdmin,
+        Guid lessonId,
+        LessonHeartbeatRequest request,
+        CancellationToken ct = default)
+    {
+        var lessonInfo = await db.Lessons
+            .AsNoTracking()
+            .Where(l => l.Id == lessonId && l.Chapter.Course.DeletedAt == null)
+            .Select(l => new
+            {
+                l.Id,
+                l.IsPublished,
+                l.DurationMinutes,
+                CourseId = l.Chapter.CourseId,
+                CourseIsPublished = l.Chapter.Course.IsPublished
+            })
+            .FirstOrDefaultAsync(ct);
+
+        if (lessonInfo is null || (!isAdmin && (!lessonInfo.IsPublished || !lessonInfo.CourseIsPublished)))
+        {
+            throw new NotFoundException("Không tìm thấy bài học.", "LESSON_NOT_FOUND");
+        }
+
+        if (isAdmin)
+        {
+            return new LessonHeartbeatDto(0, 0, 0);
+        }
+
+        var isEnrolled = await db.Enrollments
+            .AsNoTracking()
+            .AnyAsync(e => e.UserId == userId && e.CourseId == lessonInfo.CourseId, ct);
+
+        if (!isEnrolled)
+        {
+            throw new ForbiddenException(
+                "Bạn cần đăng ký khóa học trước khi học bài học này.",
+                "FORBIDDEN_LESSON_ACCESS");
+        }
+
+        var minStudySeconds = CalculateMinimumStudySeconds(lessonInfo.DurationMinutes);
+        var isCompleted = await db.LessonProgresses
+            .AsNoTracking()
+            .AnyAsync(lp => lp.UserId == userId && lp.LessonId == lessonId && lp.IsCompleted, ct);
+
+        if (isCompleted)
+        {
+            return new LessonHeartbeatDto(minStudySeconds, minStudySeconds, 0);
+        }
+
+        var nowUnix = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        var state = await LoadStudySessionAsync(userId, lessonId);
+        var accumulated = state?.AccumulatedSeconds ?? 0;
+
+        if (state is not null && !request.IsResume)
+        {
+            var elapsed = nowUnix - state.LastHeartbeatUnixSeconds;
+            if (elapsed > 0)
+            {
+                // Cap per-heartbeat credit to prevent away-time or tab-closed accumulation.
+                var credit = (int)Math.Min(elapsed, MaxHeartbeatCreditSeconds);
+                accumulated = Math.Min(minStudySeconds, accumulated + credit);
+            }
+        }
+
+        await SaveStudySessionAsync(userId, lessonId, new LessonStudySessionState(accumulated, nowUnix));
+        var remaining = Math.Max(0, minStudySeconds - accumulated);
+        return new LessonHeartbeatDto(minStudySeconds, accumulated, remaining);
     }
 
     public async Task<LessonProgressDto> UpdateLessonProgressAsync(
@@ -470,6 +605,7 @@ public sealed class LearningService(ILearningDbContext db) : ILearningService
             {
                 l.Id,
                 l.IsPublished,
+                l.DurationMinutes,
                 CourseId = l.Chapter.CourseId,
                 CourseIsPublished = l.Chapter.Course.IsPublished
             })
@@ -490,9 +626,78 @@ public sealed class LearningService(ILearningDbContext db) : ILearningService
                 "FORBIDDEN_LESSON_ACCESS");
         }
 
+        var publishedLessonIds = await db.Lessons
+            .AsNoTracking()
+            .Where(l => l.Chapter.CourseId == lessonInfo.CourseId && l.IsPublished)
+            .OrderBy(l => l.Chapter.OrderIndex)
+            .ThenBy(l => l.OrderIndex)
+            .Select(l => l.Id)
+            .ToListAsync(ct);
+
+        var otherCompletedIds = (await db.LessonProgresses
+            .AsNoTracking()
+            .Where(lp =>
+                lp.UserId == userId &&
+                lp.IsCompleted &&
+                lp.LessonId != lessonId &&
+                publishedLessonIds.Contains(lp.LessonId))
+            .Select(lp => lp.LessonId)
+            .ToListAsync(ct))
+            .ToHashSet();
+
         var now = DateTimeOffset.UtcNow;
         var progress = await db.LessonProgresses
             .FirstOrDefaultAsync(lp => lp.UserId == userId && lp.LessonId == lessonId, ct);
+
+        if (!isAdmin && request.IsCompleted)
+        {
+            var completedSetForCheck = new HashSet<Guid>(otherCompletedIds);
+            if (progress?.IsCompleted == true)
+            {
+                completedSetForCheck.Add(lessonId);
+            }
+
+            var lockedLessonIds = ComputeLockedLessonIds(
+                publishedLessonIds,
+                completedSetForCheck,
+                bypassLock: false);
+
+            if (lockedLessonIds.Contains(lessonId))
+            {
+                throw new ForbiddenException(
+                    "Bạn cần hoàn thành bài học trước đó để mở khóa bài học này.",
+                    "LESSON_LOCKED");
+            }
+
+            // Enforce minimum active study time (60% of lesson duration) tracked via Redis heartbeats.
+            if (progress?.IsCompleted != true)
+            {
+                var minStudySeconds = CalculateMinimumStudySeconds(lessonInfo.DurationMinutes);
+                var studyState = await LoadStudySessionAsync(userId, lessonId);
+                var nowUnix = now.ToUnixTimeSeconds();
+                var accumulated = studyState?.AccumulatedSeconds ?? 0;
+
+                if (studyState is not null)
+                {
+                    var tailElapsed = nowUnix - studyState.LastHeartbeatUnixSeconds;
+                    if (tailElapsed > 0)
+                    {
+                        accumulated = Math.Min(
+                            minStudySeconds,
+                            accumulated + (int)Math.Min(tailElapsed, MaxHeartbeatCreditSeconds));
+                    }
+                }
+
+                var remainingSeconds = minStudySeconds - accumulated;
+                if (remainingSeconds > 0)
+                {
+                    throw new AppException(
+                        $"Bạn cần học tối thiểu 60% thời lượng bài học (còn {FormatDurationSeconds(remainingSeconds)}) trước khi đánh dấu hoàn thành.",
+                        400,
+                        "MIN_STUDY_TIME_NOT_MET");
+                }
+            }
+        }
 
         if (progress is null)
         {
@@ -508,9 +713,9 @@ public sealed class LearningService(ILearningDbContext db) : ILearningService
         }
         else
         {
-            progress.LastAccessedAt = now;
             if (request.IsCompleted)
             {
+                progress.LastAccessedAt = now;
                 // Preserve original CompletedAt when the user submits isCompleted=true repeatedly.
                 if (!progress.IsCompleted || progress.CompletedAt is null)
                 {
@@ -525,19 +730,7 @@ public sealed class LearningService(ILearningDbContext db) : ILearningService
             }
         }
 
-        var publishedLessonIds = await db.Lessons
-            .AsNoTracking()
-            .Where(l => l.Chapter.CourseId == lessonInfo.CourseId && l.IsPublished)
-            .Select(l => l.Id)
-            .ToListAsync(ct);
-
-        var otherCompletedCount = await db.LessonProgresses
-            .AsNoTracking()
-            .CountAsync(lp =>
-                lp.UserId == userId &&
-                lp.IsCompleted &&
-                lp.LessonId != lessonId &&
-                publishedLessonIds.Contains(lp.LessonId), ct);
+        var otherCompletedCount = otherCompletedIds.Count;
 
         var currentCountsAsCompleted = request.IsCompleted && publishedLessonIds.Contains(lessonId);
         var totalCompleted = otherCompletedCount + (currentCountsAsCompleted ? 1 : 0);
@@ -556,6 +749,11 @@ public sealed class LearningService(ILearningDbContext db) : ILearningService
         }
 
         await db.SaveChangesAsync(ct);
+
+        if (request.IsCompleted)
+        {
+            await cache.DeleteAsync(GetStudySessionKey(userId, lessonId));
+        }
 
         return new LessonProgressDto(
             progress.UserId,
@@ -612,6 +810,84 @@ public sealed class LearningService(ILearningDbContext db) : ILearningService
             completedLessons,
             progressPercent,
             enrollment?.CompletedAt);
+    }
+
+    private static string GetStudySessionKey(Guid userId, Guid lessonId)
+        => $"learning:study:{userId:N}:{lessonId:N}";
+
+    private async Task<LessonStudySessionState?> LoadStudySessionAsync(Guid userId, Guid lessonId)
+    {
+        var raw = await cache.GetAsync(GetStudySessionKey(userId, lessonId));
+        if (string.IsNullOrWhiteSpace(raw))
+        {
+            return null;
+        }
+
+        try
+        {
+            return JsonSerializer.Deserialize<LessonStudySessionState>(raw);
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    private Task SaveStudySessionAsync(Guid userId, Guid lessonId, LessonStudySessionState state)
+    {
+        var serialized = JsonSerializer.Serialize(state);
+        return cache.SetAsync(GetStudySessionKey(userId, lessonId), serialized, StudySessionTtl);
+    }
+
+    private static HashSet<Guid> ComputeLockedLessonIds(
+        IEnumerable<Guid> orderedLessonIds,
+        HashSet<Guid> completedLessonIds,
+        bool bypassLock)
+    {
+        var locked = new HashSet<Guid>();
+        if (bypassLock)
+        {
+            return locked;
+        }
+
+        var previousAllCompleted = true;
+        foreach (var id in orderedLessonIds)
+        {
+            var isCompleted = completedLessonIds.Contains(id);
+            if (!previousAllCompleted && !isCompleted)
+            {
+                locked.Add(id);
+            }
+
+            if (!isCompleted)
+            {
+                previousAllCompleted = false;
+            }
+        }
+
+        return locked;
+    }
+
+    private static int CalculateMinimumStudySeconds(int? durationMinutes)
+    {
+        var effectiveMinutes = durationMinutes is > 0 ? durationMinutes.Value : 1;
+        return (int)Math.Ceiling(effectiveMinutes * 60 * 0.6);
+    }
+
+    private static string FormatDurationSeconds(int totalSeconds)
+    {
+        var clamped = Math.Max(0, totalSeconds);
+        var minutes = clamped / 60;
+        var seconds = clamped % 60;
+        if (minutes > 0 && seconds > 0)
+        {
+            return $"{minutes} phút {seconds} giây";
+        }
+        if (minutes > 0)
+        {
+            return $"{minutes} phút";
+        }
+        return $"{seconds} giây";
     }
 
     private static int CalculateProgressPercent(int completedLessons, int totalLessons)

@@ -216,6 +216,28 @@ public sealed class CodeLearnDbContext(DbContextOptions<CodeLearnDbContext> opti
     public Task<bool> CategoryHasProblemsAsync(Guid categoryId, CancellationToken ct = default)
         => Problems.AsNoTracking().AnyAsync(p => p.CategoryId == categoryId, ct);
 
+    public async Task<IReadOnlyDictionary<Guid, CodeLearn.Learning.DTOs.Admin.EnrolledLearnerSummary>> GetEnrolledLearnerSummariesAsync(
+        IReadOnlyCollection<Guid> userIds,
+        CancellationToken ct = default)
+    {
+        if (userIds.Count == 0)
+        {
+            return new Dictionary<Guid, CodeLearn.Learning.DTOs.Admin.EnrolledLearnerSummary>();
+        }
+
+        var rows = await Users
+            .AsNoTracking()
+            .Where(u => userIds.Contains(u.Id))
+            .Select(u => new CodeLearn.Learning.DTOs.Admin.EnrolledLearnerSummary(
+                u.Id,
+                u.FullName,
+                u.Email,
+                u.AvatarUrl))
+            .ToListAsync(ct);
+
+        return rows.ToDictionary(x => x.UserId);
+    }
+
     public async Task ReplaceLessonEmbeddingsAsync(
         Guid lessonId,
         IReadOnlyList<(int ChunkIndex, string ChunkContent, float[] Embedding)> chunks,

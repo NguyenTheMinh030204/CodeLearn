@@ -1,8 +1,8 @@
 using System.Security.Claims;
 using CodeLearn.Learning.DTOs.Admin;
-using CodeLearn.Learning.DTOs.Client;
 using CodeLearn.Learning.Services.Admin;
 using CodeLearn.Shared.Exceptions;
+using Microsoft.AspNetCore.Mvc;
 
 namespace CodeLearn.Api.Modules.Learning.Endpoints.Admin;
 
@@ -90,6 +90,15 @@ public static class AdminLearningEndpoints
             .ProducesProblem(StatusCodes.Status404NotFound)
             .ProducesProblem(StatusCodes.Status409Conflict);
 
+        courses.MapPatch("/{courseId:guid}/publish", async (
+            Guid courseId,
+            UpdatePublishStatusRequest req,
+            IAdminLearningService service,
+            CancellationToken ct) =>
+            Results.Ok(await service.UpdateCoursePublishAsync(courseId, req.IsPublished, ct)))
+            .Produces<AdminCourseDto>(StatusCodes.Status200OK)
+            .ProducesProblem(StatusCodes.Status404NotFound);
+
         courses.MapDelete("/{courseId:guid}", async (
             Guid courseId,
             IAdminLearningService service,
@@ -100,6 +109,23 @@ public static class AdminLearningEndpoints
         })
         .Produces(StatusCodes.Status204NoContent)
         .ProducesProblem(StatusCodes.Status404NotFound);
+
+        courses.MapPatch("/{courseId:guid}/restore", async (
+            Guid courseId,
+            IAdminLearningService service,
+            CancellationToken ct) =>
+            Results.Ok(await service.RestoreCourseAsync(courseId, ct)))
+            .Produces<AdminCourseDto>(StatusCodes.Status200OK)
+            .ProducesProblem(StatusCodes.Status404NotFound);
+
+        courses.MapGet("/{courseId:guid}/enrollments", async (
+            Guid courseId,
+            [AsParameters] AdminCourseEnrollmentFilterQuery query,
+            IAdminLearningService service,
+            CancellationToken ct) =>
+            Results.Ok(await service.GetCourseEnrollmentsAsync(courseId, query, ct)))
+            .Produces<IReadOnlyList<AdminCourseEnrollmentDto>>(StatusCodes.Status200OK)
+            .ProducesProblem(StatusCodes.Status404NotFound);
 
         // 2.10. Quản trị Chương học
         var chapters = adminGroup.MapGroup("/chapters").WithTags("Admin - Chapters");
@@ -175,6 +201,15 @@ public static class AdminLearningEndpoints
             .ProducesProblem(StatusCodes.Status404NotFound)
             .ProducesProblem(StatusCodes.Status409Conflict);
 
+        lessons.MapPatch("/{lessonId:guid}/publish", async (
+            Guid lessonId,
+            UpdatePublishStatusRequest req,
+            IAdminLearningService service,
+            CancellationToken ct) =>
+            Results.Ok(await service.UpdateLessonPublishAsync(lessonId, req.IsPublished, ct)))
+            .Produces<AdminLessonDto>(StatusCodes.Status200OK)
+            .ProducesProblem(StatusCodes.Status404NotFound);
+
         lessons.MapDelete("/{lessonId:guid}", async (
             Guid lessonId,
             IAdminLearningService service,
@@ -202,7 +237,7 @@ public static class AdminLearningEndpoints
 
         resources.MapGet("/", async (Guid? lessonId, IAdminLearningService service, CancellationToken ct) =>
             Results.Ok(await service.GetResourcesAsync(lessonId, ct)))
-            .Produces<IReadOnlyList<LearningResourceDto>>(StatusCodes.Status200OK);
+            .Produces<IReadOnlyList<AdminLearningResourceDto>>(StatusCodes.Status200OK);
 
         resources.MapPost("/", async (
             UpsertResourceRequest req,
@@ -212,7 +247,7 @@ public static class AdminLearningEndpoints
             var created = await service.CreateResourceAsync(req, ct);
             return Results.Created($"/api/v1/admin/resources/{created.Id}", created);
         })
-        .Produces<LearningResourceDto>(StatusCodes.Status201Created)
+        .Produces<AdminLearningResourceDto>(StatusCodes.Status201Created)
         .ProducesProblem(StatusCodes.Status400BadRequest)
         .ProducesProblem(StatusCodes.Status404NotFound);
 
@@ -222,7 +257,7 @@ public static class AdminLearningEndpoints
             IAdminLearningService service,
             CancellationToken ct) =>
             Results.Ok(await service.UpdateResourceAsync(resourceId, req, ct)))
-            .Produces<LearningResourceDto>(StatusCodes.Status200OK)
+            .Produces<AdminLearningResourceDto>(StatusCodes.Status200OK)
             .ProducesProblem(StatusCodes.Status400BadRequest)
             .ProducesProblem(StatusCodes.Status404NotFound);
 
@@ -236,6 +271,28 @@ public static class AdminLearningEndpoints
         })
         .Produces(StatusCodes.Status204NoContent)
         .ProducesProblem(StatusCodes.Status404NotFound);
+
+        // 2.14. Tải ảnh thumbnail (Danh mục / Khóa học)
+        var uploads = adminGroup.MapGroup("/uploads").WithTags("Admin - Uploads");
+
+        uploads.MapPost("/thumbnail", async (
+            IFormFile file,
+            IAdminLearningService service,
+            CancellationToken ct) =>
+        {
+            await using var stream = file.OpenReadStream();
+            var result = await service.UploadThumbnailAsync(
+                stream,
+                file.FileName,
+                file.ContentType,
+                file.Length,
+                ct);
+            return Results.Ok(result);
+        })
+        .DisableAntiforgery()
+        .WithMetadata(new RequestSizeLimitAttribute(6 * 1024 * 1024))
+        .Produces<UploadThumbnailResponse>(StatusCodes.Status200OK)
+        .ProducesProblem(StatusCodes.Status400BadRequest);
 
         return app;
     }

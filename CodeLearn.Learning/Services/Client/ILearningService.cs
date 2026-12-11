@@ -10,6 +10,7 @@ public interface ILearningService
     Task<CourseDetailDto> GetCourseDetailAsync(string idOrSlug, Guid? currentUserId, CancellationToken ct = default);
     Task<EnrollmentDto> EnrollCourseAsync(Guid userId, Guid courseId, CancellationToken ct = default);
     Task<LessonDetailDto> GetLessonDetailAsync(Guid userId, bool isAdmin, Guid lessonId, CancellationToken ct = default);
+    Task<LessonHeartbeatDto> RecordLessonHeartbeatAsync(Guid userId, bool isAdmin, Guid lessonId, LessonHeartbeatRequest request, CancellationToken ct = default);
     Task<LessonProgressDto> UpdateLessonProgressAsync(Guid userId, bool isAdmin, Guid lessonId, UpdateLessonProgressRequest request, CancellationToken ct = default);
     Task<CourseProgressDto> GetCourseProgressAsync(Guid userId, bool isAdmin, Guid courseId, CancellationToken ct = default);
 }

@@ -12,6 +12,7 @@ public sealed record CourseFilterQuery(
     string? Search = null,
     Guid? CategoryId = null,
     string? Level = null,
+    bool EnrolledOnly = false,
     int Page = 1,
     int PageSize = 12);
 
@@ -41,7 +42,8 @@ public sealed record LessonOutlineDto(
     string Slug,
     int? DurationMinutes,
     int OrderIndex,
-    bool IsCompleted);
+    bool IsCompleted,
+    bool IsLocked = false);
 
 public sealed record ChapterOutlineDto(
     Guid Id,
@@ -98,6 +100,7 @@ public sealed record LessonChapterSummaryDto(
 
 public sealed record LessonCourseSummaryDto(
     Guid Id,
+    Guid CategoryId,
     string Title,
     string Slug);
 
@@ -126,7 +129,16 @@ public sealed record LessonDetailDto(
     IReadOnlyList<RelatedProblemDto> RelatedProblems,
     Guid? PrevLessonId,
     Guid? NextLessonId,
-    IReadOnlyList<ChapterOutlineDto> Chapters);
+    IReadOnlyList<ChapterOutlineDto> Chapters,
+    int MinStudySeconds = 0,
+    int RemainingStudySeconds = 0);
+
+public sealed record LessonHeartbeatRequest(bool IsResume = false);
+
+public sealed record LessonHeartbeatDto(
+    int MinStudySeconds,
+    int AccumulatedSeconds,
+    int RemainingStudySeconds);
 
 public sealed record UpdateLessonProgressRequest(bool IsCompleted);
 
