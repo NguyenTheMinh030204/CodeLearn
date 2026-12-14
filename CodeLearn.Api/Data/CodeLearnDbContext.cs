@@ -27,6 +27,8 @@ public sealed class CodeLearnDbContext(DbContextOptions<CodeLearnDbContext> opti
     public DbSet<LearningResource> LearningResources => Set<LearningResource>();
     public DbSet<Enrollment> Enrollments => Set<Enrollment>();
     public DbSet<LessonProgress> LessonProgresses => Set<LessonProgress>();
+    public DbSet<CourseReview> CourseReviews => Set<CourseReview>();
+    public DbSet<FaqItem> FaqItems => Set<FaqItem>();
 
     // Module Judge
     public DbSet<ProgrammingLanguage> ProgrammingLanguages => Set<ProgrammingLanguage>();
@@ -47,6 +49,7 @@ public sealed class CodeLearnDbContext(DbContextOptions<CodeLearnDbContext> opti
     // Module Analytics
     public DbSet<Badge> Badges => Set<Badge>();
     public DbSet<UserBadge> UserBadges => Set<UserBadge>();
+    public DbSet<AuditLog> AuditLogs => Set<AuditLog>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -84,6 +87,18 @@ public sealed class CodeLearnDbContext(DbContextOptions<CodeLearnDbContext> opti
             .WithMany()
             .HasForeignKey(x => x.UserId)
             .OnDelete(DeleteBehavior.Cascade);
+
+        modelBuilder.Entity<CourseReview>()
+            .HasOne<User>()
+            .WithMany()
+            .HasForeignKey(x => x.UserId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        modelBuilder.Entity<CourseReview>()
+            .HasOne<User>()
+            .WithMany()
+            .HasForeignKey(x => x.AdminRepliedBy)
+            .OnDelete(DeleteBehavior.SetNull);
 
         modelBuilder.Entity<CategoryLanguage>()
             .HasOne<Category>()

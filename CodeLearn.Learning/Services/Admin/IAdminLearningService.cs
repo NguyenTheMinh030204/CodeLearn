@@ -44,4 +44,19 @@ public interface IAdminLearningService
         string contentType,
         long fileSize,
         CancellationToken ct = default);
+
+    Task<IReadOnlyList<AdminCourseReviewDto>> GetCourseReviewsAsync(
+        AdminCourseReviewFilterQuery query,
+        CancellationToken ct = default);
+    Task<AdminCourseReviewDto> ReplyCourseReviewAsync(
+        Guid adminUserId,
+        Guid reviewId,
+        AdminReplyReviewRequest request,
+        CancellationToken ct = default);
+    Task DeleteCourseReviewAsync(Guid reviewId, CancellationToken ct = default);
+
+    Task<IReadOnlyList<AdminFaqItemDto>> GetFaqsAsync(CancellationToken ct = default);
+    Task<AdminFaqItemDto> CreateFaqAsync(UpsertFaqRequest request, CancellationToken ct = default);
+    Task<AdminFaqItemDto> UpdateFaqAsync(Guid faqId, UpsertFaqRequest request, CancellationToken ct = default);
+    Task DeleteFaqAsync(Guid faqId, CancellationToken ct = default);
 }

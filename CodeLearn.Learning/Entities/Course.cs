@@ -21,4 +21,5 @@ public sealed class Course : BaseEntity, IAuditableEntity
     public Category Category { get; set; } = null!;
     public ICollection<Chapter> Chapters { get; set; } = [];
     public ICollection<Enrollment> Enrollments { get; set; } = [];
+    public ICollection<CourseReview> Reviews { get; set; } = [];
 }

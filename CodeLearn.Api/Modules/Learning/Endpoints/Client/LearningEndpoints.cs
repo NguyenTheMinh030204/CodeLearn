@@ -17,6 +17,21 @@ public static class LearningEndpoints
             Results.Ok(await learningService.GetCategoriesAsync(ct)))
             .Produces<IReadOnlyList<CategoryDto>>(StatusCodes.Status200OK);
 
+        app.MapGet("/api/v1/featured-videos", async (
+            int? limit,
+            ILearningService learningService,
+            CancellationToken ct) =>
+            Results.Ok(await learningService.GetFeaturedVideosAsync(limit ?? 8, ct)))
+            .WithTags("Client - Learning")
+            .Produces<IReadOnlyList<FeaturedVideoDto>>(StatusCodes.Status200OK);
+
+        app.MapGet("/api/v1/faqs", async (
+            ILearningService learningService,
+            CancellationToken ct) =>
+            Results.Ok(await learningService.GetFaqsAsync(ct)))
+            .WithTags("Client - FAQ")
+            .Produces<IReadOnlyList<FaqItemDto>>(StatusCodes.Status200OK);
+
         var coursesGroup = app.MapGroup("/api/v1/courses")
             .WithTags("Client - Learning");
 
@@ -62,6 +77,29 @@ public static class LearningEndpoints
             Results.Ok(await learningService.GetCourseProgressAsync(GetRequiredUserId(user), IsAdmin(user), courseId, ct)))
             .RequireAuthorization()
             .Produces<CourseProgressDto>(StatusCodes.Status200OK)
+            .ProducesProblem(StatusCodes.Status401Unauthorized)
+            .ProducesProblem(StatusCodes.Status403Forbidden)
+            .ProducesProblem(StatusCodes.Status404NotFound);
+
+        coursesGroup.MapGet("/{courseId:guid}/reviews", async (
+            Guid courseId,
+            ClaimsPrincipal user,
+            ILearningService learningService,
+            CancellationToken ct) =>
+            Results.Ok(await learningService.GetCourseReviewsAsync(courseId, TryGetUserId(user), ct)))
+            .Produces<CourseReviewsResponseDto>(StatusCodes.Status200OK)
+            .ProducesProblem(StatusCodes.Status404NotFound);
+
+        coursesGroup.MapPut("/{courseId:guid}/reviews", async (
+            Guid courseId,
+            UpsertCourseReviewRequest req,
+            ClaimsPrincipal user,
+            ILearningService learningService,
+            CancellationToken ct) =>
+            Results.Ok(await learningService.UpsertCourseReviewAsync(GetRequiredUserId(user), courseId, req, ct)))
+            .RequireAuthorization()
+            .Produces<CourseReviewDto>(StatusCodes.Status200OK)
+            .ProducesProblem(StatusCodes.Status400BadRequest)
             .ProducesProblem(StatusCodes.Status401Unauthorized)
             .ProducesProblem(StatusCodes.Status403Forbidden)
             .ProducesProblem(StatusCodes.Status404NotFound);

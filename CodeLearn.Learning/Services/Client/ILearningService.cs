@@ -13,4 +13,8 @@ public interface ILearningService
     Task<LessonHeartbeatDto> RecordLessonHeartbeatAsync(Guid userId, bool isAdmin, Guid lessonId, LessonHeartbeatRequest request, CancellationToken ct = default);
     Task<LessonProgressDto> UpdateLessonProgressAsync(Guid userId, bool isAdmin, Guid lessonId, UpdateLessonProgressRequest request, CancellationToken ct = default);
     Task<CourseProgressDto> GetCourseProgressAsync(Guid userId, bool isAdmin, Guid courseId, CancellationToken ct = default);
+    Task<IReadOnlyList<FeaturedVideoDto>> GetFeaturedVideosAsync(int limit = 8, CancellationToken ct = default);
+    Task<CourseReviewsResponseDto> GetCourseReviewsAsync(Guid courseId, Guid? currentUserId, CancellationToken ct = default);
+    Task<CourseReviewDto> UpsertCourseReviewAsync(Guid userId, Guid courseId, UpsertCourseReviewRequest request, CancellationToken ct = default);
+    Task<IReadOnlyList<FaqItemDto>> GetFaqsAsync(CancellationToken ct = default);
 }

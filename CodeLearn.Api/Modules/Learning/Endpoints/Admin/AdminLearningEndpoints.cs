@@ -232,36 +232,44 @@ public static class AdminLearningEndpoints
             .ProducesProblem(StatusCodes.Status404NotFound)
             .ProducesProblem(StatusCodes.Status503ServiceUnavailable);
 
-        // 2.13. Quản trị Tài liệu đính kèm
-        var resources = adminGroup.MapGroup("/resources").WithTags("Admin - Resources");
-
-        resources.MapGet("/", async (Guid? lessonId, IAdminLearningService service, CancellationToken ct) =>
+        // Tài liệu đính kèm trực thuộc Bài học
+        lessons.MapGet("/resources", async (Guid? lessonId, IAdminLearningService service, CancellationToken ct) =>
             Results.Ok(await service.GetResourcesAsync(lessonId, ct)))
             .Produces<IReadOnlyList<AdminLearningResourceDto>>(StatusCodes.Status200OK);
 
-        resources.MapPost("/", async (
+        lessons.MapGet("/{lessonId:guid}/resources", async (
+            Guid lessonId,
+            IAdminLearningService service,
+            CancellationToken ct) =>
+            Results.Ok(await service.GetResourcesAsync(lessonId, ct)))
+            .Produces<IReadOnlyList<AdminLearningResourceDto>>(StatusCodes.Status200OK);
+
+        lessons.MapPost("/{lessonId:guid}/resources", async (
+            Guid lessonId,
             UpsertResourceRequest req,
             IAdminLearningService service,
             CancellationToken ct) =>
         {
-            var created = await service.CreateResourceAsync(req, ct);
-            return Results.Created($"/api/v1/admin/resources/{created.Id}", created);
+            var created = await service.CreateResourceAsync(req with { LessonId = lessonId }, ct);
+            return Results.Created($"/api/v1/admin/lessons/{lessonId}/resources/{created.Id}", created);
         })
         .Produces<AdminLearningResourceDto>(StatusCodes.Status201Created)
         .ProducesProblem(StatusCodes.Status400BadRequest)
         .ProducesProblem(StatusCodes.Status404NotFound);
 
-        resources.MapPut("/{resourceId:guid}", async (
+        lessons.MapPut("/{lessonId:guid}/resources/{resourceId:guid}", async (
+            Guid lessonId,
             Guid resourceId,
             UpsertResourceRequest req,
             IAdminLearningService service,
             CancellationToken ct) =>
-            Results.Ok(await service.UpdateResourceAsync(resourceId, req, ct)))
+            Results.Ok(await service.UpdateResourceAsync(resourceId, req with { LessonId = lessonId }, ct)))
             .Produces<AdminLearningResourceDto>(StatusCodes.Status200OK)
             .ProducesProblem(StatusCodes.Status400BadRequest)
             .ProducesProblem(StatusCodes.Status404NotFound);
 
-        resources.MapDelete("/{resourceId:guid}", async (
+        lessons.MapDelete("/{lessonId:guid}/resources/{resourceId:guid}", async (
+            Guid lessonId,
             Guid resourceId,
             IAdminLearningService service,
             CancellationToken ct) =>
@@ -293,6 +301,77 @@ public static class AdminLearningEndpoints
         .WithMetadata(new RequestSizeLimitAttribute(6 * 1024 * 1024))
         .Produces<UploadThumbnailResponse>(StatusCodes.Status200OK)
         .ProducesProblem(StatusCodes.Status400BadRequest);
+
+        // 2.15. Quản trị Đánh giá khóa học
+        var reviews = adminGroup.MapGroup("/reviews").WithTags("Admin - Reviews");
+
+        reviews.MapGet("/", async (
+            [AsParameters] AdminCourseReviewFilterQuery query,
+            IAdminLearningService service,
+            CancellationToken ct) =>
+            Results.Ok(await service.GetCourseReviewsAsync(query, ct)))
+            .Produces<IReadOnlyList<AdminCourseReviewDto>>(StatusCodes.Status200OK);
+
+        reviews.MapPut("/{reviewId:guid}/reply", async (
+            Guid reviewId,
+            AdminReplyReviewRequest req,
+            ClaimsPrincipal user,
+            IAdminLearningService service,
+            CancellationToken ct) =>
+            Results.Ok(await service.ReplyCourseReviewAsync(GetRequiredUserId(user), reviewId, req, ct)))
+            .Produces<AdminCourseReviewDto>(StatusCodes.Status200OK)
+            .ProducesProblem(StatusCodes.Status400BadRequest)
+            .ProducesProblem(StatusCodes.Status404NotFound);
+
+        reviews.MapDelete("/{reviewId:guid}", async (
+            Guid reviewId,
+            IAdminLearningService service,
+            CancellationToken ct) =>
+        {
+            await service.DeleteCourseReviewAsync(reviewId, ct);
+            return Results.NoContent();
+        })
+        .Produces(StatusCodes.Status204NoContent)
+        .ProducesProblem(StatusCodes.Status404NotFound);
+
+        // 2.16. Quản trị FAQ
+        var faqs = adminGroup.MapGroup("/faqs").WithTags("Admin - FAQs");
+
+        faqs.MapGet("/", async (IAdminLearningService service, CancellationToken ct) =>
+            Results.Ok(await service.GetFaqsAsync(ct)))
+            .Produces<IReadOnlyList<AdminFaqItemDto>>(StatusCodes.Status200OK);
+
+        faqs.MapPost("/", async (
+            UpsertFaqRequest req,
+            IAdminLearningService service,
+            CancellationToken ct) =>
+        {
+            var created = await service.CreateFaqAsync(req, ct);
+            return Results.Created($"/api/v1/admin/faqs/{created.Id}", created);
+        })
+        .Produces<AdminFaqItemDto>(StatusCodes.Status201Created)
+        .ProducesProblem(StatusCodes.Status400BadRequest);
+
+        faqs.MapPut("/{faqId:guid}", async (
+            Guid faqId,
+            UpsertFaqRequest req,
+            IAdminLearningService service,
+            CancellationToken ct) =>
+            Results.Ok(await service.UpdateFaqAsync(faqId, req, ct)))
+            .Produces<AdminFaqItemDto>(StatusCodes.Status200OK)
+            .ProducesProblem(StatusCodes.Status400BadRequest)
+            .ProducesProblem(StatusCodes.Status404NotFound);
+
+        faqs.MapDelete("/{faqId:guid}", async (
+            Guid faqId,
+            IAdminLearningService service,
+            CancellationToken ct) =>
+        {
+            await service.DeleteFaqAsync(faqId, ct);
+            return Results.NoContent();
+        })
+        .Produces(StatusCodes.Status204NoContent)
+        .ProducesProblem(StatusCodes.Status404NotFound);
 
         return app;
     }

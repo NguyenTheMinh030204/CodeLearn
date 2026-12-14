@@ -44,7 +44,6 @@ public sealed class AdminLearningService(
                 c.Code,
                 c.Name,
                 c.Description,
-                c.ThumbnailUrl,
                 c.DisplayOrder,
                 c.Courses.Count(course => course.DeletedAt == null)))
             .ToListAsync(ct);
@@ -57,7 +56,6 @@ public sealed class AdminLearningService(
         var code = LearningInputValidator.ValidateCategoryCode(request.Code);
         var name = LearningInputValidator.ValidateCategoryName(request.Name);
         var description = LearningInputValidator.ValidateOptionalDescription(request.Description);
-        var thumbnailUrl = LearningInputValidator.ValidateOptionalHttpUrl(request.ThumbnailUrl, "Ảnh đại diện danh mục");
         var displayOrder = LearningInputValidator.ValidateNonNegativeOrder(request.DisplayOrder);
 
         var duplicateCode = await db.Categories
@@ -81,7 +79,6 @@ public sealed class AdminLearningService(
             Code = code,
             Name = name,
             Description = description,
-            ThumbnailUrl = thumbnailUrl,
             DisplayOrder = displayOrder
         };
 
@@ -93,7 +90,6 @@ public sealed class AdminLearningService(
             category.Code,
             category.Name,
             category.Description,
-            category.ThumbnailUrl,
             category.DisplayOrder,
             0);
     }
@@ -108,7 +104,6 @@ public sealed class AdminLearningService(
 
         var name = LearningInputValidator.ValidateCategoryName(request.Name);
         var description = LearningInputValidator.ValidateOptionalDescription(request.Description);
-        var thumbnailUrl = LearningInputValidator.ValidateOptionalHttpUrl(request.ThumbnailUrl, "Ảnh đại diện danh mục");
         var displayOrder = LearningInputValidator.ValidateNonNegativeOrder(request.DisplayOrder);
 
         var duplicateName = await db.Categories
@@ -122,7 +117,6 @@ public sealed class AdminLearningService(
 
         category.Name = name;
         category.Description = description;
-        category.ThumbnailUrl = thumbnailUrl;
         category.DisplayOrder = displayOrder;
 
         await db.SaveChangesAsync(ct);
@@ -136,7 +130,6 @@ public sealed class AdminLearningService(
             category.Code,
             category.Name,
             category.Description,
-            category.ThumbnailUrl,
             category.DisplayOrder,
             courseCount);
     }
@@ -1366,5 +1359,242 @@ public sealed class AdminLearningService(
                        header[8] == 0x57 && header[9] == 0x45 && header[10] == 0x42 && header[11] == 0x50,
             _ => false
         };
+    }
+
+    public async Task<IReadOnlyList<AdminCourseReviewDto>> GetCourseReviewsAsync(
+        AdminCourseReviewFilterQuery query,
+        CancellationToken ct = default)
+    {
+        var reviewsQuery = db.CourseReviews
+            .AsNoTracking()
+            .AsQueryable();
+
+        if (query.CourseId.HasValue)
+        {
+            reviewsQuery = reviewsQuery.Where(r => r.CourseId == query.CourseId.Value);
+        }
+
+        if (query.Rating is >= 1 and <= 5)
+        {
+            reviewsQuery = reviewsQuery.Where(r => r.Rating == query.Rating.Value);
+        }
+
+        if (string.Equals(query.ReplyStatus, "replied", StringComparison.OrdinalIgnoreCase))
+        {
+            reviewsQuery = reviewsQuery.Where(r => r.AdminReply != null && r.AdminReply != "");
+        }
+        else if (string.Equals(query.ReplyStatus, "unreplied", StringComparison.OrdinalIgnoreCase))
+        {
+            reviewsQuery = reviewsQuery.Where(r => r.AdminReply == null || r.AdminReply == "");
+        }
+
+        var rows = await reviewsQuery
+            .OrderByDescending(r => r.UpdatedAt)
+            .Select(r => new
+            {
+                r.Id,
+                r.CourseId,
+                CourseTitle = r.Course.Title,
+                r.UserId,
+                r.Rating,
+                r.Comment,
+                r.AdminReply,
+                r.AdminRepliedAt,
+                r.CreatedAt,
+                r.UpdatedAt
+            })
+            .ToListAsync(ct);
+
+        var userIds = rows.Select(r => r.UserId).Distinct().ToList();
+        var userMap = await db.GetEnrolledLearnerSummariesAsync(userIds, ct);
+
+        var result = rows.Select(r =>
+        {
+            var user = userMap.GetValueOrDefault(r.UserId);
+            return new AdminCourseReviewDto(
+                r.Id,
+                r.CourseId,
+                r.CourseTitle,
+                r.UserId,
+                user?.FullName ?? "Học viên",
+                user?.Email ?? string.Empty,
+                user?.AvatarUrl,
+                r.Rating,
+                r.Comment,
+                r.AdminReply,
+                r.AdminRepliedAt,
+                r.CreatedAt,
+                r.UpdatedAt);
+        });
+
+        if (!string.IsNullOrWhiteSpace(query.Search))
+        {
+            var term = query.Search.Trim();
+            result = result.Where(r =>
+                r.CourseTitle.Contains(term, StringComparison.OrdinalIgnoreCase) ||
+                r.UserFullName.Contains(term, StringComparison.OrdinalIgnoreCase) ||
+                r.UserEmail.Contains(term, StringComparison.OrdinalIgnoreCase) ||
+                (r.Comment?.Contains(term, StringComparison.OrdinalIgnoreCase) ?? false));
+        }
+
+        return result.ToList();
+    }
+
+    public async Task<AdminCourseReviewDto> ReplyCourseReviewAsync(
+        Guid adminUserId,
+        Guid reviewId,
+        AdminReplyReviewRequest request,
+        CancellationToken ct = default)
+    {
+        var review = await db.CourseReviews
+            .Include(r => r.Course)
+            .FirstOrDefaultAsync(r => r.Id == reviewId, ct)
+            ?? throw new NotFoundException("Không tìm thấy đánh giá khóa học.", "REVIEW_NOT_FOUND");
+
+        var trimmed = string.IsNullOrWhiteSpace(request.Reply) ? null : request.Reply.Trim();
+        if (trimmed is { Length: > 1000 })
+        {
+            throw new AppException("Nội dung phản hồi không được vượt quá 1000 ký tự.", 400, "VALIDATION_ERROR");
+        }
+
+        review.AdminReply = trimmed;
+        review.AdminRepliedAt = trimmed is null ? null : DateTimeOffset.UtcNow;
+        review.AdminRepliedBy = trimmed is null ? null : adminUserId;
+
+        await db.SaveChangesAsync(ct);
+
+        var userMap = await db.GetEnrolledLearnerSummariesAsync([review.UserId], ct);
+        var user = userMap.GetValueOrDefault(review.UserId);
+
+        return new AdminCourseReviewDto(
+            review.Id,
+            review.CourseId,
+            review.Course.Title,
+            review.UserId,
+            user?.FullName ?? "Học viên",
+            user?.Email ?? string.Empty,
+            user?.AvatarUrl,
+            review.Rating,
+            review.Comment,
+            review.AdminReply,
+            review.AdminRepliedAt,
+            review.CreatedAt,
+            review.UpdatedAt);
+    }
+
+    public async Task DeleteCourseReviewAsync(Guid reviewId, CancellationToken ct = default)
+    {
+        var review = await db.CourseReviews.FirstOrDefaultAsync(r => r.Id == reviewId, ct)
+            ?? throw new NotFoundException("Không tìm thấy đánh giá khóa học.", "REVIEW_NOT_FOUND");
+
+        db.CourseReviews.Remove(review);
+        await db.SaveChangesAsync(ct);
+    }
+
+    public async Task<IReadOnlyList<AdminFaqItemDto>> GetFaqsAsync(CancellationToken ct = default)
+    {
+        return await db.FaqItems
+            .AsNoTracking()
+            .OrderBy(f => f.DisplayOrder)
+            .ThenBy(f => f.CreatedAt)
+            .Select(f => new AdminFaqItemDto(
+                f.Id,
+                f.Question,
+                f.Answer,
+                f.Category,
+                f.DisplayOrder,
+                f.IsPublished,
+                f.CreatedAt,
+                f.UpdatedAt))
+            .ToListAsync(ct);
+    }
+
+    public async Task<AdminFaqItemDto> CreateFaqAsync(UpsertFaqRequest request, CancellationToken ct = default)
+    {
+        var (question, answer, category) = ValidateFaqRequest(request);
+        var now = DateTimeOffset.UtcNow;
+        var entity = new FaqItem
+        {
+            Id = Guid.NewGuid(),
+            Question = question,
+            Answer = answer,
+            Category = category,
+            DisplayOrder = Math.Max(0, request.DisplayOrder),
+            IsPublished = request.IsPublished,
+            CreatedAt = now,
+            UpdatedAt = now,
+        };
+
+        db.FaqItems.Add(entity);
+        await db.SaveChangesAsync(ct);
+
+        return new AdminFaqItemDto(
+            entity.Id,
+            entity.Question,
+            entity.Answer,
+            entity.Category,
+            entity.DisplayOrder,
+            entity.IsPublished,
+            entity.CreatedAt,
+            entity.UpdatedAt);
+    }
+
+    public async Task<AdminFaqItemDto> UpdateFaqAsync(Guid faqId, UpsertFaqRequest request, CancellationToken ct = default)
+    {
+        var entity = await db.FaqItems.FirstOrDefaultAsync(f => f.Id == faqId, ct)
+            ?? throw new NotFoundException("Không tìm thấy câu hỏi FAQ.", "FAQ_NOT_FOUND");
+
+        var (question, answer, category) = ValidateFaqRequest(request);
+        entity.Question = question;
+        entity.Answer = answer;
+        entity.Category = category;
+        entity.DisplayOrder = Math.Max(0, request.DisplayOrder);
+        entity.IsPublished = request.IsPublished;
+        entity.UpdatedAt = DateTimeOffset.UtcNow;
+
+        await db.SaveChangesAsync(ct);
+
+        return new AdminFaqItemDto(
+            entity.Id,
+            entity.Question,
+            entity.Answer,
+            entity.Category,
+            entity.DisplayOrder,
+            entity.IsPublished,
+            entity.CreatedAt,
+            entity.UpdatedAt);
+    }
+
+    public async Task DeleteFaqAsync(Guid faqId, CancellationToken ct = default)
+    {
+        var entity = await db.FaqItems.FirstOrDefaultAsync(f => f.Id == faqId, ct)
+            ?? throw new NotFoundException("Không tìm thấy câu hỏi FAQ.", "FAQ_NOT_FOUND");
+
+        db.FaqItems.Remove(entity);
+        await db.SaveChangesAsync(ct);
+    }
+
+    private static (string Question, string Answer, string Category) ValidateFaqRequest(UpsertFaqRequest request)
+    {
+        var question = (request.Question ?? string.Empty).Trim();
+        var answer = (request.Answer ?? string.Empty).Trim();
+        var category = string.IsNullOrWhiteSpace(request.Category) ? "Chung" : request.Category.Trim();
+
+        if (string.IsNullOrEmpty(question) || question.Length > 300)
+        {
+            throw new AppException("Câu hỏi không được để trống và tối đa 300 ký tự.", 400, "VALIDATION_ERROR");
+        }
+
+        if (string.IsNullOrEmpty(answer) || answer.Length > 4000)
+        {
+            throw new AppException("Câu trả lời không được để trống và tối đa 4000 ký tự.", 400, "VALIDATION_ERROR");
+        }
+
+        if (category.Length > 100)
+        {
+            throw new AppException("Nhóm FAQ tối đa 100 ký tự.", 400, "VALIDATION_ERROR");
+        }
+
+        return (question, answer, category);
     }
 }

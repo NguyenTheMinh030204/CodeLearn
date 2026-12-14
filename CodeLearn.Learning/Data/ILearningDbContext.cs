@@ -15,6 +15,8 @@ public interface ILearningDbContext
     DbSet<LearningResource> LearningResources { get; }
     DbSet<Enrollment> Enrollments { get; }
     DbSet<LessonProgress> LessonProgresses { get; }
+    DbSet<CourseReview> CourseReviews { get; }
+    DbSet<FaqItem> FaqItems { get; }
     DatabaseFacade Database { get; }
 
     Task<IReadOnlyList<RelatedProblemDto>> GetPublishedRelatedProblemsAsync(Guid lessonId, CancellationToken ct = default);

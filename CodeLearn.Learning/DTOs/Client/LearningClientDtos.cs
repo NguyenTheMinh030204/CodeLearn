@@ -5,7 +5,6 @@ public sealed record CategoryDto(
     string Code,
     string Name,
     string? Description,
-    string? ThumbnailUrl,
     int DisplayOrder);
 
 public sealed record CourseFilterQuery(
@@ -34,7 +33,11 @@ public sealed record CourseListItemDto(
     int ProgressPercent,
     bool IsEnrolled,
     DateTimeOffset CreatedAt,
-    DateTimeOffset UpdatedAt);
+    DateTimeOffset UpdatedAt,
+    int TotalDurationMinutes = 0,
+    int EnrolledCount = 0,
+    double? AverageRating = null,
+    int RatingCount = 0);
 
 public sealed record LessonOutlineDto(
     Guid Id,
@@ -72,7 +75,41 @@ public sealed record CourseDetailDto(
     bool IsEnrolled,
     DateTimeOffset CreatedAt,
     DateTimeOffset UpdatedAt,
-    IReadOnlyList<ChapterOutlineDto> Chapters);
+    IReadOnlyList<ChapterOutlineDto> Chapters,
+    int TotalDurationMinutes = 0,
+    int EnrolledCount = 0,
+    double? AverageRating = null,
+    int RatingCount = 0);
+
+public sealed record CourseReviewDto(
+    Guid Id,
+    Guid CourseId,
+    Guid UserId,
+    string UserFullName,
+    string? UserAvatarUrl,
+    int Rating,
+    string? Comment,
+    DateTimeOffset CreatedAt,
+    DateTimeOffset UpdatedAt,
+    string? AdminReply = null,
+    DateTimeOffset? AdminRepliedAt = null);
+
+public sealed record CourseReviewsResponseDto(
+    double? AverageRating,
+    int RatingCount,
+    CourseReviewDto? MyReview,
+    IReadOnlyList<CourseReviewDto> Reviews);
+
+public sealed record UpsertCourseReviewRequest(
+    int Rating,
+    string? Comment);
+
+public sealed record FaqItemDto(
+    Guid Id,
+    string Question,
+    string Answer,
+    string Category,
+    int DisplayOrder);
 
 public sealed record EnrollmentDto(
     Guid UserId,
@@ -156,3 +193,15 @@ public sealed record CourseProgressDto(
     int CompletedLessons,
     int ProgressPercent,
     DateTimeOffset? CompletedAt);
+
+public sealed record FeaturedVideoDto(
+    Guid LessonId,
+    Guid CourseId,
+    string Title,
+    string CourseTitle,
+    string VideoUrl,
+    string? ThumbnailUrl,
+    string DurationText,
+    long? ViewCount,
+    long? LikeCount,
+    long? CommentCount);

@@ -1,4 +1,6 @@
 using System.Text.Json;
+using System.Text.RegularExpressions;
+using System.Xml;
 using CodeLearn.Learning.Data;
 using CodeLearn.Learning.DTOs.Client;
 using CodeLearn.Learning.Entities;
@@ -7,16 +9,21 @@ using CodeLearn.Shared.Caching;
 using CodeLearn.Shared.Exceptions;
 using CodeLearn.Shared.Models;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Logging;
 using Npgsql;
 
 namespace CodeLearn.Learning.Services.Client;
 
-public sealed class LearningService(
+public sealed partial class LearningService(
     ILearningDbContext db,
-    IRedisCacheService cache) : ILearningService
+    IRedisCacheService cache,
+    IConfiguration configuration,
+    ILogger<LearningService> logger) : ILearningService
 {
     private const int MaxHeartbeatCreditSeconds = 20;
     private static readonly TimeSpan StudySessionTtl = TimeSpan.FromDays(7);
+    private static readonly HttpClient YouTubeHttpClient = new() { Timeout = TimeSpan.FromSeconds(5) };
 
     private sealed record LessonStudySessionState(int AccumulatedSeconds, long LastHeartbeatUnixSeconds);
     public async Task<IReadOnlyList<CategoryDto>> GetCategoriesAsync(CancellationToken ct = default)
@@ -30,7 +37,6 @@ public sealed class LearningService(
                 c.Code,
                 c.Name,
                 c.Description,
-                c.ThumbnailUrl,
                 c.DisplayOrder))
             .ToListAsync(ct);
     }
@@ -98,6 +104,15 @@ public sealed class LearningService(
                 c.IsPublished,
                 ChapterCount = c.Chapters.Count,
                 LessonCount = c.Chapters.SelectMany(ch => ch.Lessons).Count(l => l.IsPublished),
+                TotalDurationMinutes = c.Chapters
+                    .SelectMany(ch => ch.Lessons)
+                    .Where(l => l.IsPublished)
+                    .Sum(l => l.DurationMinutes ?? 0),
+                EnrolledCount = c.Enrollments.Count,
+                AverageRating = c.Reviews.Any()
+                    ? c.Reviews.Average(rv => (double)rv.Rating)
+                    : (double?)null,
+                RatingCount = c.Reviews.Count,
                 c.CreatedAt,
                 c.UpdatedAt
             })
@@ -153,7 +168,11 @@ public sealed class LearningService(
                 progressPercent,
                 enrolledSet.Contains(r.Id),
                 r.CreatedAt,
-                r.UpdatedAt);
+                r.UpdatedAt,
+                r.TotalDurationMinutes,
+                r.EnrolledCount,
+                r.AverageRating.HasValue ? Math.Round(r.AverageRating.Value, 1) : null,
+                r.RatingCount);
         }).ToList();
 
         return PaginatedResult<CourseListItemDto>.Create(items, total, query.Page, query.PageSize);
@@ -191,6 +210,11 @@ public sealed class LearningService(
                 c.ThumbnailUrl,
                 c.Level,
                 c.IsPublished,
+                EnrolledCount = c.Enrollments.Count,
+                AverageRating = c.Reviews.Any()
+                    ? c.Reviews.Average(rv => (double)rv.Rating)
+                    : (double?)null,
+                RatingCount = c.Reviews.Count,
                 c.CreatedAt,
                 c.UpdatedAt,
                 Chapters = c.Chapters
@@ -271,6 +295,7 @@ public sealed class LearningService(
         var totalLessons = chapters.Sum(ch => ch.Lessons.Count);
         var completedCount = chapters.Sum(ch => ch.Lessons.Count(l => l.IsCompleted));
         var progressPercent = CalculateProgressPercent(completedCount, totalLessons);
+        var totalDurationMinutes = chapters.Sum(ch => ch.Lessons.Sum(l => l.DurationMinutes ?? 0));
 
         return new CourseDetailDto(
             course.Id,
@@ -291,7 +316,156 @@ public sealed class LearningService(
             isEnrolled,
             course.CreatedAt,
             course.UpdatedAt,
-            chapters);
+            chapters,
+            totalDurationMinutes,
+            course.EnrolledCount,
+            course.AverageRating.HasValue ? Math.Round(course.AverageRating.Value, 1) : null,
+            course.RatingCount);
+    }
+
+    public async Task<CourseReviewsResponseDto> GetCourseReviewsAsync(
+        Guid courseId,
+        Guid? currentUserId,
+        CancellationToken ct = default)
+    {
+        var courseExists = await db.Courses
+            .AsNoTracking()
+            .AnyAsync(c => c.Id == courseId && c.DeletedAt == null && c.IsPublished, ct);
+        if (!courseExists)
+        {
+            throw new NotFoundException("Không tìm thấy khóa học.", "COURSE_NOT_FOUND");
+        }
+
+        var rows = await db.CourseReviews
+            .AsNoTracking()
+            .Where(r => r.CourseId == courseId)
+            .OrderByDescending(r => r.UpdatedAt)
+            .ToListAsync(ct);
+
+        var userIds = rows.Select(r => r.UserId).Distinct().ToList();
+        var userMap = await db.GetEnrolledLearnerSummariesAsync(userIds, ct);
+
+        var reviews = rows.Select(r =>
+        {
+            var user = userMap.GetValueOrDefault(r.UserId);
+            return new CourseReviewDto(
+                r.Id,
+                r.CourseId,
+                r.UserId,
+                user?.FullName ?? "Học viên",
+                user?.AvatarUrl,
+                r.Rating,
+                r.Comment,
+                r.CreatedAt,
+                r.UpdatedAt,
+                r.AdminReply,
+                r.AdminRepliedAt);
+        }).ToList();
+
+        var ratingCount = reviews.Count;
+        double? averageRating = ratingCount > 0
+            ? Math.Round(reviews.Average(r => r.Rating), 1)
+            : null;
+        var myReview = currentUserId.HasValue
+            ? reviews.FirstOrDefault(r => r.UserId == currentUserId.Value)
+            : null;
+
+        return new CourseReviewsResponseDto(averageRating, ratingCount, myReview, reviews);
+    }
+
+    public async Task<CourseReviewDto> UpsertCourseReviewAsync(
+        Guid userId,
+        Guid courseId,
+        UpsertCourseReviewRequest request,
+        CancellationToken ct = default)
+    {
+        if (request.Rating < 1 || request.Rating > 5)
+        {
+            throw new AppException("Số sao đánh giá phải từ 1 đến 5.", 400, "VALIDATION_ERROR");
+        }
+
+        var courseExists = await db.Courses
+            .AsNoTracking()
+            .AnyAsync(c => c.Id == courseId && c.DeletedAt == null && c.IsPublished, ct);
+        if (!courseExists)
+        {
+            throw new NotFoundException("Không tìm thấy khóa học.", "COURSE_NOT_FOUND");
+        }
+
+        var isEnrolled = await db.Enrollments
+            .AsNoTracking()
+            .AnyAsync(e => e.UserId == userId && e.CourseId == courseId, ct);
+        if (!isEnrolled)
+        {
+            throw new AppException("Bạn cần đăng ký khóa học trước khi gửi đánh giá.", 403, "FORBIDDEN");
+        }
+
+        var trimmedComment = string.IsNullOrWhiteSpace(request.Comment)
+            ? null
+            : request.Comment.Trim();
+        if (trimmedComment is { Length: > 1000 })
+        {
+            throw new AppException("Nhận xét không được vượt quá 1000 ký tự.", 400, "VALIDATION_ERROR");
+        }
+
+        var now = DateTimeOffset.UtcNow;
+        var existing = await db.CourseReviews
+            .FirstOrDefaultAsync(r => r.CourseId == courseId && r.UserId == userId, ct);
+
+        if (existing is null)
+        {
+            existing = new CourseReview
+            {
+                Id = Guid.NewGuid(),
+                CourseId = courseId,
+                UserId = userId,
+                Rating = request.Rating,
+                Comment = trimmedComment,
+                CreatedAt = now,
+                UpdatedAt = now,
+            };
+            db.CourseReviews.Add(existing);
+        }
+        else
+        {
+            existing.Rating = request.Rating;
+            existing.Comment = trimmedComment;
+            existing.UpdatedAt = now;
+        }
+
+        await db.SaveChangesAsync(ct);
+
+        var userMap = await db.GetEnrolledLearnerSummariesAsync([userId], ct);
+        var user = userMap.GetValueOrDefault(userId);
+
+        return new CourseReviewDto(
+            existing.Id,
+            existing.CourseId,
+            existing.UserId,
+            user?.FullName ?? "Học viên",
+            user?.AvatarUrl,
+            existing.Rating,
+            existing.Comment,
+            existing.CreatedAt,
+            existing.UpdatedAt,
+            existing.AdminReply,
+            existing.AdminRepliedAt);
+    }
+
+    public async Task<IReadOnlyList<FaqItemDto>> GetFaqsAsync(CancellationToken ct = default)
+    {
+        return await db.FaqItems
+            .AsNoTracking()
+            .Where(f => f.IsPublished)
+            .OrderBy(f => f.DisplayOrder)
+            .ThenBy(f => f.CreatedAt)
+            .Select(f => new FaqItemDto(
+                f.Id,
+                f.Question,
+                f.Answer,
+                f.Category,
+                f.DisplayOrder))
+            .ToListAsync(ct);
     }
 
     public async Task<EnrollmentDto> EnrollCourseAsync(Guid userId, Guid courseId, CancellationToken ct = default)
@@ -811,6 +985,216 @@ public sealed class LearningService(
             progressPercent,
             enrollment?.CompletedAt);
     }
+
+    public async Task<IReadOnlyList<FeaturedVideoDto>> GetFeaturedVideosAsync(
+        int limit = 8,
+        CancellationToken ct = default)
+    {
+        var safeLimit = Math.Clamp(limit, 1, 24);
+
+        var rows = await db.Lessons
+            .AsNoTracking()
+            .Where(l =>
+                l.IsPublished &&
+                !string.IsNullOrWhiteSpace(l.VideoUrl) &&
+                l.Chapter.Course.IsPublished &&
+                l.Chapter.Course.DeletedAt == null)
+            .OrderByDescending(l => l.CreatedAt)
+            .Take(safeLimit)
+            .Select(l => new
+            {
+                l.Id,
+                CourseId = l.Chapter.CourseId,
+                l.Title,
+                CourseTitle = l.Chapter.Course.Title,
+                VideoUrl = l.VideoUrl!,
+                l.DurationMinutes
+            })
+            .ToListAsync(ct);
+
+        if (rows.Count == 0)
+        {
+            return [];
+        }
+
+        var videoIds = rows
+            .Select(r => TryExtractYouTubeId(r.VideoUrl))
+            .Where(id => !string.IsNullOrWhiteSpace(id))
+            .Distinct(StringComparer.Ordinal)
+            .Cast<string>()
+            .ToList();
+
+        var statsMap = await FetchYouTubeStatsAsync(videoIds, ct);
+
+        return rows.Select(r =>
+        {
+            var ytId = TryExtractYouTubeId(r.VideoUrl);
+            var stats = ytId is not null && statsMap.TryGetValue(ytId, out var found) ? found : null;
+            var fallbackDuration = r.DurationMinutes.HasValue && r.DurationMinutes.Value > 0
+                ? $"{r.DurationMinutes.Value:00}:00"
+                : "00:00";
+
+            return new FeaturedVideoDto(
+                r.Id,
+                r.CourseId,
+                r.Title,
+                r.CourseTitle,
+                r.VideoUrl,
+                ytId is not null ? $"https://i.ytimg.com/vi/{ytId}/hqdefault.jpg" : null,
+                stats?.DurationText ?? fallbackDuration,
+                stats?.ViewCount,
+                stats?.LikeCount,
+                stats?.CommentCount);
+        }).ToList();
+    }
+
+    private sealed record YouTubeVideoStats(
+        string? DurationText,
+        long? ViewCount,
+        long? LikeCount,
+        long? CommentCount);
+
+    private async Task<Dictionary<string, YouTubeVideoStats>> FetchYouTubeStatsAsync(
+        IReadOnlyList<string> videoIds,
+        CancellationToken ct)
+    {
+        var result = new Dictionary<string, YouTubeVideoStats>(StringComparer.Ordinal);
+        if (videoIds.Count == 0)
+        {
+            return result;
+        }
+
+        var apiKey = configuration["YouTube:ApiKey"];
+        if (string.IsNullOrWhiteSpace(apiKey))
+        {
+            logger.LogWarning("Chưa cấu hình YouTube:ApiKey nên bỏ qua lấy thống kê YouTube.");
+            return result;
+        }
+
+        var missingIds = new List<string>();
+        foreach (var id in videoIds)
+        {
+            try
+            {
+                var cached = await cache.GetAsync($"youtube:video:{id}");
+                if (!string.IsNullOrWhiteSpace(cached))
+                {
+                    var parsed = JsonSerializer.Deserialize<YouTubeVideoStats>(cached);
+                    if (parsed is not null)
+                    {
+                        result[id] = parsed;
+                        continue;
+                    }
+                }
+            }
+            catch
+            {
+                // Redis unavailable: fall through to API fetch.
+            }
+
+            missingIds.Add(id);
+        }
+
+        if (missingIds.Count == 0)
+        {
+            return result;
+        }
+
+        try
+        {
+            var idsParam = Uri.EscapeDataString(string.Join(",", missingIds));
+            var url = $"https://www.googleapis.com/youtube/v3/videos?part=statistics,contentDetails&id={idsParam}&key={Uri.EscapeDataString(apiKey)}";
+
+            using var response = await YouTubeHttpClient.GetAsync(url, ct);
+            if (!response.IsSuccessStatusCode)
+            {
+                var body = await response.Content.ReadAsStringAsync(ct);
+                logger.LogWarning("YouTube API trả về {StatusCode}: {Body}", (int)response.StatusCode, body);
+                return result;
+            }
+
+            await using var stream = await response.Content.ReadAsStreamAsync(ct);
+            using var doc = await JsonDocument.ParseAsync(stream, cancellationToken: ct);
+
+            if (!doc.RootElement.TryGetProperty("items", out var items))
+            {
+                return result;
+            }
+
+            foreach (var item in items.EnumerateArray())
+            {
+                var id = item.TryGetProperty("id", out var idProp) ? idProp.GetString() : null;
+                if (string.IsNullOrWhiteSpace(id)) continue;
+
+                string? durationText = null;
+                if (item.TryGetProperty("contentDetails", out var details) &&
+                    details.TryGetProperty("duration", out var durProp))
+                {
+                    durationText = FormatIsoDuration(durProp.GetString());
+                }
+
+                long? views = null;
+                long? likes = null;
+                long? comments = null;
+                if (item.TryGetProperty("statistics", out var stats))
+                {
+                    views = ParseLongProp(stats, "viewCount");
+                    likes = ParseLongProp(stats, "likeCount");
+                    comments = ParseLongProp(stats, "commentCount");
+                }
+
+                var entry = new YouTubeVideoStats(durationText, views, likes, comments);
+                result[id] = entry;
+
+                try
+                {
+                    await cache.SetAsync($"youtube:video:{id}", JsonSerializer.Serialize(entry), TimeSpan.FromHours(6));
+                }
+                catch
+                {
+                    // Ignore cache write errors.
+                }
+            }
+        }
+        catch
+        {
+            // Ignore transient YouTube API failures so homepage remains available.
+        }
+
+        return result;
+    }
+
+    private static long? ParseLongProp(JsonElement obj, string propName)
+    {
+        if (!obj.TryGetProperty(propName, out var prop)) return null;
+        return long.TryParse(prop.GetString(), out var value) ? value : null;
+    }
+
+    private static string? FormatIsoDuration(string? isoDuration)
+    {
+        if (string.IsNullOrWhiteSpace(isoDuration)) return null;
+        try
+        {
+            var ts = XmlConvert.ToTimeSpan(isoDuration);
+            return ts.TotalHours >= 1
+                ? $"{(int)ts.TotalHours}:{ts.Minutes:D2}:{ts.Seconds:D2}"
+                : $"{ts.Minutes:D2}:{ts.Seconds:D2}";
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static string? TryExtractYouTubeId(string? url)
+    {
+        if (string.IsNullOrWhiteSpace(url)) return null;
+        var match = YouTubeIdRegex().Match(url);
+        return match.Success ? match.Groups[1].Value : null;
+    }
+
+    [GeneratedRegex(@"(?:youtube\.com\/(?:watch\?v=|embed\/|shorts\/)|youtu\.be\/)([A-Za-z0-9_-]{11})", RegexOptions.IgnoreCase)]
+    private static partial Regex YouTubeIdRegex();
 
     private static string GetStudySessionKey(Guid userId, Guid lessonId)
         => $"learning:study:{userId:N}:{lessonId:N}";

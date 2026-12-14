@@ -5,7 +5,6 @@ public sealed record AdminCategoryDto(
     string Code,
     string Name,
     string? Description,
-    string? ThumbnailUrl,
     int DisplayOrder,
     int CourseCount);
 
@@ -13,13 +12,11 @@ public sealed record CreateCategoryRequest(
     string Code,
     string Name,
     string? Description,
-    string? ThumbnailUrl,
     int DisplayOrder);
 
 public sealed record UpdateCategoryRequest(
     string Name,
     string? Description,
-    string? ThumbnailUrl,
     int DisplayOrder);
 
 public sealed record AdminCourseFilterQuery(
@@ -147,3 +144,43 @@ public sealed record AdminCourseEnrollmentDto(
     int CompletedLessonsCount,
     int TotalLessonsCount,
     int ProgressPercent);
+
+public sealed record AdminCourseReviewFilterQuery(
+    Guid? CourseId = null,
+    int? Rating = null,
+    string? ReplyStatus = null,
+    string? Search = null);
+
+public sealed record AdminCourseReviewDto(
+    Guid Id,
+    Guid CourseId,
+    string CourseTitle,
+    Guid UserId,
+    string UserFullName,
+    string UserEmail,
+    string? UserAvatarUrl,
+    int Rating,
+    string? Comment,
+    string? AdminReply,
+    DateTimeOffset? AdminRepliedAt,
+    DateTimeOffset CreatedAt,
+    DateTimeOffset UpdatedAt);
+
+public sealed record AdminReplyReviewRequest(string? Reply);
+
+public sealed record AdminFaqItemDto(
+    Guid Id,
+    string Question,
+    string Answer,
+    string Category,
+    int DisplayOrder,
+    bool IsPublished,
+    DateTimeOffset CreatedAt,
+    DateTimeOffset UpdatedAt);
+
+public sealed record UpsertFaqRequest(
+    string Question,
+    string Answer,
+    string Category,
+    int DisplayOrder,
+    bool IsPublished);
