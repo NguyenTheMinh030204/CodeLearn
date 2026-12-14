@@ -4,6 +4,9 @@ using System.Threading.RateLimiting;
 using CodeLearn.Api.Data;
 using CodeLearn.Api.Infrastructure;
 using CodeLearn.Api.Middlewares;
+using CodeLearn.Api.Modules.Audit.Endpoints;
+using CodeLearn.Api.Modules.Audit.Interceptors;
+using CodeLearn.Api.Modules.Audit.Services;
 using CodeLearn.Api.Modules.Identity;
 using CodeLearn.Api.Modules.Learning;
 using CodeLearn.Shared.Caching;
@@ -28,8 +31,12 @@ builder.Logging.AddDebug();
 var connectionString = builder.Configuration.GetConnectionString("DefaultConnection")
     ?? throw new InvalidOperationException("Thiếu cấu hình ConnectionStrings:DefaultConnection.");
 
-builder.Services.AddDbContext<CodeLearnDbContext>(options =>
-    options.UseNpgsql(connectionString, npgsql => npgsql.UseVector()));
+builder.Services.AddHttpContextAccessor();
+builder.Services.AddSingleton<AuditSaveChangesInterceptor>();
+
+builder.Services.AddDbContext<CodeLearnDbContext>((sp, options) =>
+    options.UseNpgsql(connectionString, npgsql => npgsql.UseVector())
+        .AddInterceptors(sp.GetRequiredService<AuditSaveChangesInterceptor>()));
 
 // Đặt AbortOnConnectFail = false để API vẫn khởi động được khi Redis chưa sẵn sàng.
 var redisConnection = builder.Configuration.GetConnectionString("Redis") ?? "localhost:6380";
@@ -154,6 +161,10 @@ builder.Services.AddRateLimiter(options =>
 // Đăng ký các module nghiệp vụ.
 builder.Services.AddIdentityModule();
 builder.Services.AddLearningModule();
+builder.Services.AddScoped<IAuditLogService, AuditLogService>();
+builder.Services.Configure<AuditRetentionOptions>(
+    builder.Configuration.GetSection("AuditRetention"));
+builder.Services.AddHostedService<AuditLogCleanupService>();
 
 builder.Services.AddProblemDetails();
 builder.Services.AddExceptionHandler<GlobalExceptionHandler>();
@@ -192,6 +203,7 @@ app.UseCors();
 app.UseRateLimiter();
 app.UseAuthentication();
 app.UseAuthorization();
+app.UseMiddleware<AuditLoggingMiddleware>();
 
 app.MapGet("/health", async (CodeLearnDbContext db, IConnectionMultiplexer redis) =>
 {
@@ -209,18 +221,14 @@ app.MapGet("/health", async (CodeLearnDbContext db, IConnectionMultiplexer redis
 
 app.MapIdentityEndpoints();
 app.MapLearningEndpoints();
+app.MapAdminAuditLogEndpoints();
 
 app.Run();
 
 static void LoadDotEnv()
 {
-    var candidates = new[]
-    {
-        Path.Combine(Directory.GetCurrentDirectory(), ".env"),
-        Path.Combine(Directory.GetCurrentDirectory(), "..", ".env")
-    };
-
-    var envPath = candidates.FirstOrDefault(File.Exists);
+    var envPath = FindDotEnvPath(Directory.GetCurrentDirectory())
+        ?? FindDotEnvPath(AppContext.BaseDirectory);
     if (envPath is null) return;
 
     foreach (var rawLine in File.ReadAllLines(envPath))
@@ -238,4 +246,18 @@ static void LoadDotEnv()
             Environment.SetEnvironmentVariable(key, value);
         }
     }
+}
+
+static string? FindDotEnvPath(string startDirectory)
+{
+    var dir = new DirectoryInfo(startDirectory);
+    for (var i = 0; i < 6 && dir is not null; i++, dir = dir.Parent)
+    {
+        var direct = Path.Combine(dir.FullName, ".env");
+        if (File.Exists(direct)) return direct;
+
+        var backendEnv = Path.Combine(dir.FullName, "CodeLearn_Backend", ".env");
+        if (File.Exists(backendEnv)) return backendEnv;
+    }
+    return null;
 }
