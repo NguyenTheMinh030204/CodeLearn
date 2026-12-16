@@ -7,7 +7,9 @@ using CodeLearn.Api.Middlewares;
 using CodeLearn.Api.Modules.Audit.Endpoints;
 using CodeLearn.Api.Modules.Audit.Interceptors;
 using CodeLearn.Api.Modules.Audit.Services;
+using CodeLearn.Api.Modules.Analytics;
 using CodeLearn.Api.Modules.Identity;
+using CodeLearn.Api.Modules.Judge;
 using CodeLearn.Api.Modules.Learning;
 using CodeLearn.Shared.Caching;
 using CodeLearn.Shared.Exceptions;
@@ -85,6 +87,16 @@ builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
         };
         options.Events = new JwtBearerEvents
         {
+            OnMessageReceived = context =>
+            {
+                var accessToken = context.Request.Query["access_token"];
+                var path = context.HttpContext.Request.Path;
+                if (!string.IsNullOrEmpty(accessToken) && path.StartsWithSegments("/hubs/judge"))
+                {
+                    context.Token = accessToken;
+                }
+                return Task.CompletedTask;
+            },
             OnTokenValidated = async context =>
             {
                 var userIdRaw = context.Principal?.FindFirstValue(ClaimTypes.NameIdentifier);
@@ -123,7 +135,8 @@ builder.Services.AddCors(options =>
     {
         policy.WithOrigins(allowedOrigins)
             .AllowAnyHeader()
-            .AllowAnyMethod();
+            .AllowAnyMethod()
+            .AllowCredentials();
     });
 });
 
@@ -161,6 +174,9 @@ builder.Services.AddRateLimiter(options =>
 // Đăng ký các module nghiệp vụ.
 builder.Services.AddIdentityModule();
 builder.Services.AddLearningModule();
+builder.Services.AddJudgeModule(builder.Configuration);
+builder.Services.AddAnalyticsModule();
+builder.Services.AddSignalR();
 builder.Services.AddScoped<IAuditLogService, AuditLogService>();
 builder.Services.Configure<AuditRetentionOptions>(
     builder.Configuration.GetSection("AuditRetention"));
@@ -221,6 +237,8 @@ app.MapGet("/health", async (CodeLearnDbContext db, IConnectionMultiplexer redis
 
 app.MapIdentityEndpoints();
 app.MapLearningEndpoints();
+app.MapJudgeEndpoints();
+app.MapAnalyticsEndpoints();
 app.MapAdminAuditLogEndpoints();
 
 app.Run();

@@ -15,6 +15,7 @@ public sealed class Problem : BaseEntity, IAuditableEntity
     public int MemoryLimitKb { get; set; } = 262144;
     public string ProblemType { get; set; } = "Algorithm";
     public string? SqlInitScript { get; set; }
+    public int? AttemptDurationMinutes { get; set; }
     public bool IsPublished { get; set; } = true;
     public Guid? CreatedBy { get; set; }
     public DateTimeOffset CreatedAt { get; set; }

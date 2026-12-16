@@ -12,6 +12,8 @@ public sealed class Lesson : BaseEntity, IAuditableEntity
     public string? VideoUrl { get; set; }
     public int? DurationMinutes { get; set; }
     public int OrderIndex { get; set; }
+    public string LessonType { get; set; } = "Theory";
+    public Guid? ProblemId { get; set; }
     public bool IsPublished { get; set; } = true;
     public string EmbeddingStatus { get; set; } = "Pending";
     public DateTimeOffset? LastEmbeddedAt { get; set; }

@@ -1,7 +1,12 @@
 using CodeLearn.AI.Entities;
+using CodeLearn.Analytics.Data;
+using CodeLearn.Analytics.DTOs.Admin;
+using CodeLearn.Analytics.DTOs.Client;
 using CodeLearn.Analytics.Entities;
 using CodeLearn.Identity.Data;
 using CodeLearn.Identity.Entities;
+using CodeLearn.Judge.Data;
+using CodeLearn.Judge.DTOs.Admin;
 using CodeLearn.Judge.Entities;
 using CodeLearn.Learning.Data;
 using CodeLearn.Learning.DTOs.Client;
@@ -14,7 +19,7 @@ namespace CodeLearn.Api.Data;
 
 // Gom DbContext về CodeLearn.Api để nạp cấu hình từ cả 5 module, tránh phụ thuộc vòng tròn.
 public sealed class CodeLearnDbContext(DbContextOptions<CodeLearnDbContext> options)
-    : DbContext(options), IIdentityDbContext, ILearningDbContext
+    : DbContext(options), IIdentityDbContext, ILearningDbContext, IJudgeDbContext, IAnalyticsDbContext
 {
     // Module Identity
     public DbSet<User> Users => Set<User>();
@@ -39,6 +44,7 @@ public sealed class CodeLearnDbContext(DbContextOptions<CodeLearnDbContext> opti
     public DbSet<Submission> Submissions => Set<Submission>();
     public DbSet<SubmissionTestResult> SubmissionTestResults => Set<SubmissionTestResult>();
     public DbSet<UserSolvedProblem> UserSolvedProblems => Set<UserSolvedProblem>();
+    public DbSet<ProblemAttempt> ProblemAttempts => Set<ProblemAttempt>();
 
     // Module AI
     public DbSet<LessonEmbedding> LessonEmbeddings => Set<LessonEmbedding>();
@@ -118,6 +124,12 @@ public sealed class CodeLearnDbContext(DbContextOptions<CodeLearnDbContext> opti
             .HasForeignKey(x => x.LessonId)
             .OnDelete(DeleteBehavior.SetNull);
 
+        modelBuilder.Entity<Lesson>()
+            .HasOne<Problem>()
+            .WithMany()
+            .HasForeignKey(x => x.ProblemId)
+            .OnDelete(DeleteBehavior.SetNull);
+
         modelBuilder.Entity<Problem>()
             .HasOne<User>()
             .WithMany()
@@ -131,6 +143,12 @@ public sealed class CodeLearnDbContext(DbContextOptions<CodeLearnDbContext> opti
             .OnDelete(DeleteBehavior.Cascade);
 
         modelBuilder.Entity<UserSolvedProblem>()
+            .HasOne<User>()
+            .WithMany()
+            .HasForeignKey(x => x.UserId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        modelBuilder.Entity<ProblemAttempt>()
             .HasOne<User>()
             .WithMany()
             .HasForeignKey(x => x.UserId)
@@ -228,6 +246,9 @@ public sealed class CodeLearnDbContext(DbContextOptions<CodeLearnDbContext> opti
     public Task<bool> HasRelatedProblemsAsync(Guid lessonId, CancellationToken ct = default)
         => Problems.AsNoTracking().AnyAsync(p => p.LessonId == lessonId, ct);
 
+    public Task<bool> ProblemExistsAsync(Guid problemId, CancellationToken ct = default)
+        => Problems.AsNoTracking().AnyAsync(p => p.Id == problemId, ct);
+
     public Task<bool> CategoryHasProblemsAsync(Guid categoryId, CancellationToken ct = default)
         => Problems.AsNoTracking().AnyAsync(p => p.CategoryId == categoryId, ct);
 
@@ -279,4 +300,644 @@ public sealed class CodeLearnDbContext(DbContextOptions<CodeLearnDbContext> opti
         await base.SaveChangesAsync(ct);
         await tx.CommitAsync(ct);
     }
+
+    public Task<bool> CategoryExistsAsync(Guid categoryId, CancellationToken ct = default)
+        => Categories.AsNoTracking().AnyAsync(c => c.Id == categoryId, ct);
+
+    public Task<string?> GetCategoryNameAsync(Guid categoryId, CancellationToken ct = default)
+        => Categories.AsNoTracking().Where(c => c.Id == categoryId).Select(c => c.Name).FirstOrDefaultAsync(ct);
+
+    public async Task<IReadOnlyDictionary<Guid, string>> GetCategoryNamesAsync(
+        IReadOnlyCollection<Guid> categoryIds,
+        CancellationToken ct = default)
+    {
+        if (categoryIds.Count == 0)
+        {
+            return new Dictionary<Guid, string>();
+        }
+
+        return await Categories
+            .AsNoTracking()
+            .Where(c => categoryIds.Contains(c.Id))
+            .ToDictionaryAsync(c => c.Id, c => c.Name, ct);
+    }
+
+    public Task<bool> LessonExistsAsync(Guid lessonId, CancellationToken ct = default)
+        => Lessons.AsNoTracking().AnyAsync(l => l.Id == lessonId, ct);
+
+    public async Task<IReadOnlyDictionary<Guid, JudgeUserSummary>> GetUserSummariesAsync(
+        IReadOnlyCollection<Guid> userIds,
+        CancellationToken ct = default)
+    {
+        if (userIds.Count == 0)
+        {
+            return new Dictionary<Guid, JudgeUserSummary>();
+        }
+
+        var rows = await Users
+            .AsNoTracking()
+            .Where(u => userIds.Contains(u.Id))
+            .Select(u => new JudgeUserSummary(u.Id, u.FullName, u.Email))
+            .ToListAsync(ct);
+
+        return rows.ToDictionary(x => x.UserId);
+    }
+
+    public async Task<IReadOnlyList<UnlockedBadgeDto>> EvaluateAndUnlockBadgesAsync(
+        Guid userId,
+        CancellationToken ct = default)
+    {
+        var earnedBadgeIds = await UserBadges
+            .AsNoTracking()
+            .Where(ub => ub.UserId == userId)
+            .Select(ub => ub.BadgeId)
+            .ToListAsync(ct);
+
+        var candidateBadges = await Badges
+            .AsNoTracking()
+            .Where(b => !earnedBadgeIds.Contains(b.Id))
+            .ToListAsync(ct);
+
+        if (candidateBadges.Count == 0)
+        {
+            return [];
+        }
+
+        var solvedPoints = await UserSolvedProblems
+            .AsNoTracking()
+            .Where(sp => sp.UserId == userId && sp.Problem.LessonId == null)
+            .Select(sp => sp.PointsAwarded)
+            .ToListAsync(ct);
+
+        var solvedCount = solvedPoints.Count;
+        var totalPoints = solvedPoints.Sum();
+
+        var lessonsCompleted = await LessonProgresses
+            .AsNoTracking()
+            .CountAsync(lp => lp.UserId == userId && lp.IsCompleted, ct);
+
+        var coursesCompleted = await Enrollments
+            .AsNoTracking()
+            .CountAsync(e => e.UserId == userId && e.CompletedAt != null, ct);
+
+        var now = DateTimeOffset.UtcNow;
+        var unlocked = new List<UnlockedBadgeDto>();
+
+        foreach (var badge in candidateBadges)
+        {
+            var currentValue = badge.CriteriaType switch
+            {
+                "SolvedCount" => solvedCount,
+                "TotalPoints" => totalPoints,
+                "LessonsCompleted" => lessonsCompleted,
+                "CoursesCompleted" => coursesCompleted,
+                _ => 0
+            };
+
+            if (currentValue >= badge.CriteriaThreshold)
+            {
+                UserBadges.Add(new UserBadge
+                {
+                    UserId = userId,
+                    BadgeId = badge.Id,
+                    EarnedAt = now
+                });
+                unlocked.Add(new UnlockedBadgeDto(badge.Id, badge.Code, badge.Name));
+            }
+        }
+
+        if (unlocked.Count > 0)
+        {
+            await base.SaveChangesAsync(ct);
+        }
+
+        return unlocked;
+    }
+
+    public async Task MarkPracticeLessonsCompletedAsync(
+        Guid userId,
+        Guid problemId,
+        DateTimeOffset completedAt,
+        CancellationToken ct = default)
+    {
+        var practiceLessons = await Lessons
+            .AsNoTracking()
+            .Where(l => l.LessonType == "Practice" && l.ProblemId == problemId && l.IsPublished)
+            .Select(l => new { l.Id, l.Chapter.CourseId })
+            .ToListAsync(ct);
+
+        if (practiceLessons.Count == 0)
+        {
+            return;
+        }
+
+        var enrolledCourseIds = (await Enrollments
+            .AsNoTracking()
+            .Where(e => e.UserId == userId)
+            .Select(e => e.CourseId)
+            .ToListAsync(ct))
+            .ToHashSet();
+
+        var targetLessonIds = practiceLessons
+            .Where(l => enrolledCourseIds.Contains(l.CourseId))
+            .Select(l => l.Id)
+            .ToList();
+
+        if (targetLessonIds.Count == 0)
+        {
+            return;
+        }
+
+        var existingProgresses = await LessonProgresses
+            .Where(lp => lp.UserId == userId && targetLessonIds.Contains(lp.LessonId))
+            .ToDictionaryAsync(lp => lp.LessonId, ct);
+
+        foreach (var lid in targetLessonIds)
+        {
+            if (existingProgresses.TryGetValue(lid, out var existing))
+            {
+                if (!existing.IsCompleted)
+                {
+                    existing.IsCompleted = true;
+                    existing.CompletedAt = completedAt;
+                    existing.LastAccessedAt = completedAt;
+                }
+            }
+            else
+            {
+                LessonProgresses.Add(new LessonProgress
+                {
+                    UserId = userId,
+                    LessonId = lid,
+                    IsCompleted = true,
+                    CompletedAt = completedAt,
+                    LastAccessedAt = completedAt
+                });
+            }
+        }
+
+        await base.SaveChangesAsync(ct);
+    }
+
+    private static readonly TimeZoneInfo VietnamTz = TimeZoneInfo.CreateCustomTimeZone(
+        "Vietnam",
+        TimeSpan.FromHours(7),
+        "Vietnam Standard Time",
+        "Vietnam Standard Time");
+
+    public async Task<ClientDashboardDto> GetClientDashboardAsync(Guid userId, CancellationToken ct = default)
+    {
+        var enrolledCourseIds = await Enrollments
+            .AsNoTracking()
+            .Where(e => e.UserId == userId)
+            .OrderByDescending(e => e.EnrolledAt)
+            .Select(e => e.CourseId)
+            .ToListAsync(ct);
+
+        var completedLessonIds = await LessonProgresses
+            .AsNoTracking()
+            .Where(lp => lp.UserId == userId && lp.IsCompleted)
+            .Select(lp => lp.LessonId)
+            .ToListAsync(ct);
+
+        var completedLessonSet = completedLessonIds.ToHashSet();
+
+        var solvedRows = await UserSolvedProblems
+            .AsNoTracking()
+            .Where(sp => sp.UserId == userId && sp.Problem.LessonId == null)
+            .Select(sp => new { sp.ProblemId, sp.PointsAwarded })
+            .ToListAsync(ct);
+
+        var solvedSet = solvedRows.Select(x => x.ProblemId).ToHashSet();
+        var totalPoints = solvedRows.Sum(x => x.PointsAwarded);
+
+        var submissionStats = await Submissions
+            .AsNoTracking()
+            .Where(s => s.UserId == userId)
+            .GroupBy(_ => 1)
+            .Select(g => new
+            {
+                Total = g.Count(),
+                Accepted = g.Count(s => s.Status == "Accepted")
+            })
+            .FirstOrDefaultAsync(ct);
+
+        var totalSubmissions = submissionStats?.Total ?? 0;
+        var acceptedSubmissions = submissionStats?.Accepted ?? 0;
+        var acceptedRate = totalSubmissions > 0
+            ? Math.Round((acceptedSubmissions * 100.0) / totalSubmissions, 1)
+            : 0.0;
+
+        // Xây dựng biểu đồ hoạt động 7 ngày gần nhất theo múi giờ Việt Nam (+07:00).
+        var nowVn = TimeZoneInfo.ConvertTime(DateTimeOffset.UtcNow, VietnamTz);
+        var startVnDate = nowVn.Date.AddDays(-6);
+        var startUtc = new DateTimeOffset(startVnDate, TimeSpan.FromHours(7)).ToUniversalTime();
+
+        var recentCompletions = await LessonProgresses
+            .AsNoTracking()
+            .Where(lp => lp.UserId == userId && lp.IsCompleted && lp.CompletedAt != null && lp.CompletedAt >= startUtc)
+            .Select(lp => lp.CompletedAt!.Value)
+            .ToListAsync(ct);
+
+        var recentSubmissions = await Submissions
+            .AsNoTracking()
+            .Where(s => s.UserId == userId && s.SubmittedAt >= startUtc)
+            .Select(s => s.SubmittedAt)
+            .ToListAsync(ct);
+
+        var completionByDay = recentCompletions
+            .GroupBy(dt => TimeZoneInfo.ConvertTime(dt, VietnamTz).ToString("dd/MM"))
+            .ToDictionary(g => g.Key, g => g.Count());
+
+        var submissionByDay = recentSubmissions
+            .GroupBy(dt => TimeZoneInfo.ConvertTime(dt, VietnamTz).ToString("dd/MM"))
+            .ToDictionary(g => g.Key, g => g.Count());
+
+        var activityChart = Enumerable.Range(0, 7)
+            .Select(offset =>
+            {
+                var label = startVnDate.AddDays(offset).ToString("dd/MM");
+                return new ActivityChartPointDto(
+                    label,
+                    completionByDay.GetValueOrDefault(label, 0),
+                    submissionByDay.GetValueOrDefault(label, 0));
+            })
+            .ToList();
+
+        var topCourseIds = enrolledCourseIds.Take(3).ToList();
+        var recentCourses = new List<DashboardRecentCourseDto>();
+
+        if (topCourseIds.Count > 0)
+        {
+            var courses = await Courses
+                .AsNoTracking()
+                .Include(c => c.Category)
+                .Include(c => c.Chapters)
+                    .ThenInclude(ch => ch.Lessons)
+                .Where(c => topCourseIds.Contains(c.Id) && c.DeletedAt == null)
+                .ToListAsync(ct);
+
+            var courseMap = courses.ToDictionary(c => c.Id);
+            foreach (var cid in topCourseIds)
+            {
+                if (!courseMap.TryGetValue(cid, out var c)) continue;
+                var publishedLessonIds = c.Chapters
+                    .SelectMany(ch => ch.Lessons)
+                    .Where(l => l.IsPublished)
+                    .Select(l => l.Id)
+                    .ToList();
+                var totalLessons = publishedLessonIds.Count;
+                var completedInCourse = publishedLessonIds.Count(lid => completedLessonSet.Contains(lid));
+                var progress = totalLessons > 0 ? (int)Math.Round((completedInCourse * 100.0) / totalLessons) : 0;
+
+                recentCourses.Add(new DashboardRecentCourseDto(
+                    c.Id,
+                    c.CategoryId,
+                    c.Category.Name,
+                    c.Category.Code,
+                    c.Code,
+                    c.Title,
+                    c.Slug,
+                    c.Description,
+                    c.ThumbnailUrl,
+                    c.Level,
+                    c.IsPublished,
+                    c.Chapters.Count,
+                    totalLessons,
+                    completedInCourse,
+                    progress,
+                    true,
+                    c.CreatedAt,
+                    c.UpdatedAt));
+            }
+        }
+
+        // Gợi ý tối đa 4 bài tập đã xuất bản trong kho bài tập mà học viên chưa giải xong.
+        var recommendedRaw = await Problems
+            .AsNoTracking()
+            .Where(p => p.IsPublished && p.LessonId == null && !solvedSet.Contains(p.Id))
+            .OrderBy(p => p.Difficulty == "Easy" ? 0 : p.Difficulty == "Medium" ? 1 : 2)
+            .ThenBy(p => p.Code)
+            .Take(4)
+            .ToListAsync(ct);
+
+        var recProblemIds = recommendedRaw.Select(p => p.Id).ToList();
+        var recCategoryIds = recommendedRaw.Select(p => p.CategoryId).Distinct().ToList();
+        var recCategoryNames = await GetCategoryNamesAsync(recCategoryIds, ct);
+
+        var recLangCounts = recProblemIds.Count > 0
+            ? await ProblemLanguages
+                .AsNoTracking()
+                .Where(pl => recProblemIds.Contains(pl.ProblemId))
+                .GroupBy(pl => pl.ProblemId)
+                .Select(g => new { ProblemId = g.Key, Count = g.Count() })
+                .ToDictionaryAsync(x => x.ProblemId, x => x.Count, ct)
+            : new Dictionary<Guid, int>();
+
+        var recAttemptCounts = recProblemIds.Count > 0
+            ? await Submissions
+                .AsNoTracking()
+                .Where(s => s.UserId == userId && recProblemIds.Contains(s.ProblemId))
+                .GroupBy(s => s.ProblemId)
+                .Select(g => new { ProblemId = g.Key, Count = g.Count() })
+                .ToDictionaryAsync(x => x.ProblemId, x => x.Count, ct)
+            : new Dictionary<Guid, int>();
+
+        var recommendedProblems = recommendedRaw.Select(p => new DashboardRecommendedProblemDto(
+            p.Id,
+            p.CategoryId,
+            p.LessonId,
+            p.Code,
+            p.Title,
+            p.Slug,
+            p.DescriptionMarkdown,
+            p.Difficulty,
+            p.TimeLimitMs,
+            p.MemoryLimitKb,
+            p.ProblemType,
+            p.SqlInitScript,
+            p.AttemptDurationMinutes,
+            p.IsPublished,
+            p.CreatedBy,
+            p.CreatedAt,
+            p.UpdatedAt,
+            recCategoryNames.GetValueOrDefault(p.CategoryId, "Khác"),
+            false,
+            recAttemptCounts.GetValueOrDefault(p.Id, 0),
+            recLangCounts.GetValueOrDefault(p.Id, 0))).ToList();
+
+        return new ClientDashboardDto(
+            enrolledCourseIds.Count,
+            completedLessonSet.Count,
+            solvedSet.Count,
+            totalSubmissions,
+            acceptedRate,
+            totalPoints,
+            activityChart,
+            recentCourses,
+            recommendedProblems);
+    }
+
+    public async Task<IReadOnlyList<LeaderboardEntryDto>> GetLeaderboardRawAsync(
+        DateTimeOffset? sinceUtc,
+        CancellationToken ct = default)
+    {
+        var clients = await Users
+            .AsNoTracking()
+            .Where(u => u.Role == "Client" && !u.IsLocked)
+            .Select(u => new { u.Id, u.FullName, u.AvatarUrl })
+            .ToListAsync(ct);
+
+        var solvedQuery = UserSolvedProblems
+            .AsNoTracking()
+            .Where(sp => sp.Problem.LessonId == null);
+        if (sinceUtc.HasValue)
+        {
+            solvedQuery = solvedQuery.Where(sp => sp.SolvedAt >= sinceUtc.Value);
+        }
+
+        var solvedRows = await solvedQuery
+            .Select(sp => new { sp.UserId, sp.PointsAwarded })
+            .ToListAsync(ct);
+
+        var solvedByUser = solvedRows
+            .GroupBy(x => x.UserId)
+            .ToDictionary(
+                g => g.Key,
+                g => new
+                {
+                    SolvedCount = g.Count(),
+                    TotalPoints = g.Sum(x => x.PointsAwarded)
+                });
+
+        var subQuery = Submissions
+            .AsNoTracking()
+            .Where(s => s.Status == "Accepted" && s.Problem.LessonId == null);
+        if (sinceUtc.HasValue)
+        {
+            subQuery = subQuery.Where(s => s.SubmittedAt >= sinceUtc.Value);
+        }
+
+        var acceptedByUser = await subQuery
+            .GroupBy(s => s.UserId)
+            .Select(g => new { UserId = g.Key, Count = g.Count() })
+            .ToDictionaryAsync(x => x.UserId, x => x.Count, ct);
+
+        var ordered = clients
+            .Select(u =>
+            {
+                var s = solvedByUser.GetValueOrDefault(u.Id);
+                return new
+                {
+                    u.Id,
+                    u.FullName,
+                    u.AvatarUrl,
+                    SolvedCount = s?.SolvedCount ?? 0,
+                    TotalPoints = s?.TotalPoints ?? 0,
+                    AcceptedCount = acceptedByUser.GetValueOrDefault(u.Id, 0)
+                };
+            })
+            .OrderByDescending(x => x.TotalPoints)
+            .ThenByDescending(x => x.SolvedCount)
+            .ThenByDescending(x => x.AcceptedCount)
+            .ThenBy(x => x.FullName)
+            .ToList();
+
+        return ordered
+            .Select((x, idx) => new LeaderboardEntryDto(
+                idx + 1,
+                x.Id,
+                x.FullName,
+                x.AvatarUrl,
+                x.SolvedCount,
+                x.TotalPoints,
+                x.AcceptedCount,
+                false))
+            .ToList();
+    }
+
+    public async Task<PublicLearnerProfileDto?> GetPublicLearnerProfileAsync(Guid userId, CancellationToken ct = default)
+    {
+        var user = await Users
+            .AsNoTracking()
+            .FirstOrDefaultAsync(u => u.Id == userId && u.Role == "Client" && !u.IsLocked, ct);
+
+        if (user is null)
+        {
+            return null;
+        }
+
+        var leaderboard = await GetLeaderboardRawAsync(null, ct);
+        var rank = leaderboard.FirstOrDefault(x => x.UserId == userId)?.Rank ?? 0;
+
+        var solvedProfileRows = await UserSolvedProblems
+            .AsNoTracking()
+            .Where(sp => sp.UserId == userId && sp.Problem.LessonId == null)
+            .Select(sp => new { sp.Problem.Difficulty, sp.PointsAwarded })
+            .ToListAsync(ct);
+
+        var easy = solvedProfileRows.Count(d => d.Difficulty == "Easy");
+        var medium = solvedProfileRows.Count(d => d.Difficulty == "Medium");
+        var hard = solvedProfileRows.Count(d => d.Difficulty == "Hard");
+        var totalPoints = solvedProfileRows.Sum(x => x.PointsAwarded);
+
+        var subStats = await Submissions
+            .AsNoTracking()
+            .Where(s => s.UserId == userId)
+            .GroupBy(_ => 1)
+            .Select(g => new
+            {
+                Total = g.Count(),
+                Accepted = g.Count(s => s.Status == "Accepted")
+            })
+            .FirstOrDefaultAsync(ct);
+
+        var totalSubs = subStats?.Total ?? 0;
+        var acceptedSubs = subStats?.Accepted ?? 0;
+        var acceptedRate = totalSubs > 0 ? (int)Math.Round((acceptedSubs * 100.0) / totalSubs) : 0;
+
+        var snapshot = await GetLearnerProgressSnapshotAsync(userId, ct);
+        var enrolledCount = await Enrollments.AsNoTracking().CountAsync(e => e.UserId == userId, ct);
+        var totalBadgesCount = await Badges.AsNoTracking().CountAsync(ct);
+
+        var earnedBadges = await UserBadges
+            .AsNoTracking()
+            .Where(ub => ub.UserId == userId)
+            .OrderByDescending(ub => ub.EarnedAt)
+            .Select(ub => new EarnedBadgeSummaryDto(
+                ub.Badge.Id,
+                ub.Badge.Code,
+                ub.Badge.Name,
+                ub.Badge.IconUrl))
+            .ToListAsync(ct);
+
+        return new PublicLearnerProfileDto(
+            user.Id,
+            user.FullName,
+            user.AvatarUrl,
+            user.Bio,
+            user.CreatedAt,
+            rank,
+            totalPoints,
+            solvedProfileRows.Count,
+            acceptedSubs,
+            totalSubs,
+            acceptedRate,
+            new SolvedByDifficultyDto(easy, medium, hard),
+            snapshot.CompletedLessonsCount,
+            snapshot.CompletedCoursesCount,
+            enrolledCount,
+            totalBadgesCount,
+            earnedBadges);
+    }
+
+    public async Task<LearnerProgressSnapshot> GetLearnerProgressSnapshotAsync(Guid userId, CancellationToken ct = default)
+    {
+        var solvedSnapshotPoints = await UserSolvedProblems
+            .AsNoTracking()
+            .Where(sp => sp.UserId == userId && sp.Problem.LessonId == null)
+            .Select(sp => sp.PointsAwarded)
+            .ToListAsync(ct);
+
+        var lessonsCompleted = await LessonProgresses
+            .AsNoTracking()
+            .CountAsync(lp => lp.UserId == userId && lp.IsCompleted, ct);
+
+        var coursesCompleted = await Enrollments
+            .AsNoTracking()
+            .CountAsync(e => e.UserId == userId && e.CompletedAt != null, ct);
+
+        return new LearnerProgressSnapshot(
+            solvedSnapshotPoints.Sum(),
+            solvedSnapshotPoints.Count,
+            lessonsCompleted,
+            coursesCompleted);
+    }
+
+    public async Task<AdminDashboardDto> GetAdminDashboardAsync(CancellationToken ct = default)
+    {
+        var totalUsers = await Users.AsNoTracking().CountAsync(ct);
+        var totalCourses = await Courses.AsNoTracking().CountAsync(c => c.DeletedAt == null, ct);
+        var totalLessons = await Lessons.AsNoTracking().CountAsync(ct);
+        var totalProblems = await Problems.AsNoTracking().CountAsync(ct);
+        var totalSubmissions = await Submissions.AsNoTracking().CountAsync(ct);
+        var totalAiCalls = await AiUsageLogs.AsNoTracking().CountAsync(ct);
+
+        var nowVn = TimeZoneInfo.ConvertTime(DateTimeOffset.UtcNow, VietnamTz);
+        var startVnDate = nowVn.Date.AddDays(-6);
+        var startUtc = new DateTimeOffset(startVnDate, TimeSpan.FromHours(7)).ToUniversalTime();
+
+        var recentSubs = await Submissions
+            .AsNoTracking()
+            .Where(s => s.SubmittedAt >= startUtc)
+            .Select(s => new { s.SubmittedAt, s.Status })
+            .ToListAsync(ct);
+
+        var groupedByDay = recentSubs
+            .GroupBy(s => TimeZoneInfo.ConvertTime(s.SubmittedAt, VietnamTz).ToString("dd/MM"))
+            .ToDictionary(
+                g => g.Key,
+                g => new
+                {
+                    Total = g.Count(),
+                    Accepted = g.Count(x => x.Status == "Accepted")
+                });
+
+        var submissionsByDay = Enumerable.Range(0, 7)
+            .Select(offset =>
+            {
+                var label = startVnDate.AddDays(offset).ToString("dd/MM");
+                var stat = groupedByDay.GetValueOrDefault(label);
+                return new SubmissionByDayDto(label, stat?.Total ?? 0, stat?.Accepted ?? 0);
+            })
+            .ToList();
+
+        var latestRows = await Submissions
+            .AsNoTracking()
+            .OrderByDescending(s => s.SubmittedAt)
+            .Take(8)
+            .Select(s => new
+            {
+                s.Id,
+                s.UserId,
+                ProblemTitle = s.Problem.Title,
+                s.Status,
+                s.SubmittedAt
+            })
+            .ToListAsync(ct);
+
+        var userIds = latestRows.Select(r => r.UserId).Distinct().ToList();
+        var userNames = userIds.Count > 0
+            ? await Users.AsNoTracking()
+                .Where(u => userIds.Contains(u.Id))
+                .ToDictionaryAsync(u => u.Id, u => u.FullName, ct)
+            : new Dictionary<Guid, string>();
+
+        var recentSubmissions = latestRows
+            .Select(r => new RecentSubmissionSummaryDto(
+                r.Id,
+                userNames.GetValueOrDefault(r.UserId, "Người dùng"),
+                r.ProblemTitle,
+                r.Status,
+                r.SubmittedAt))
+            .ToList();
+
+        return new AdminDashboardDto(
+            totalUsers,
+            totalCourses,
+            totalLessons,
+            totalProblems,
+            totalSubmissions,
+            totalAiCalls,
+            submissionsByDay,
+            recentSubmissions);
+    }
+
+    private static int GetDifficultyPoints(string difficulty) => difficulty switch
+    {
+        "Easy" => 10,
+        "Medium" => 20,
+        "Hard" => 30,
+        _ => 10
+    };
 }

@@ -516,6 +516,10 @@ namespace CodeLearn.Api.Migrations
                         .HasColumnName("id")
                         .HasDefaultValueSql("gen_random_uuid()");
 
+                    b.Property<int?>("AttemptDurationMinutes")
+                        .HasColumnType("integer")
+                        .HasColumnName("attempt_duration_minutes");
+
                     b.Property<Guid>("CategoryId")
                         .HasColumnType("uuid")
                         .HasColumnName("category_id");
@@ -615,14 +619,52 @@ namespace CodeLearn.Api.Migrations
 
                     b.ToTable("problems", null, t =>
                         {
+                            t.HasCheckConstraint("ck_problems_attempt_duration", "attempt_duration_minutes IS NULL OR attempt_duration_minutes > 0");
+
                             t.HasCheckConstraint("ck_problems_difficulty", "difficulty IN ('Easy', 'Medium', 'Hard')");
 
                             t.HasCheckConstraint("ck_problems_memory_limit", "memory_limit_kb > 0");
 
                             t.HasCheckConstraint("ck_problems_time_limit", "time_limit_ms > 0");
 
-                            t.HasCheckConstraint("ck_problems_type", "problem_type IN ('Algorithm', 'DatabaseSQL', 'ShellScript', 'FrontendLogic')");
+                            t.HasCheckConstraint("ck_problems_type", "problem_type IN ('Algorithm', 'DatabaseSQL', 'ShellScript', 'FrontendLogic', 'FrontendUI', 'OOP', 'DebugFix', 'ApiBackend')");
                         });
+                });
+
+            modelBuilder.Entity("CodeLearn.Judge.Entities.ProblemAttempt", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("id")
+                        .HasDefaultValueSql("gen_random_uuid()");
+
+                    b.Property<DateTimeOffset>("DeadlineAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("deadline_at");
+
+                    b.Property<Guid>("ProblemId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("problem_id");
+
+                    b.Property<DateTimeOffset>("StartedAt")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("started_at")
+                        .HasDefaultValueSql("NOW()");
+
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("user_id");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ProblemId");
+
+                    b.HasIndex("UserId", "ProblemId")
+                        .IsUnique();
+
+                    b.ToTable("problem_attempts", (string)null);
                 });
 
             modelBuilder.Entity("CodeLearn.Judge.Entities.ProblemLanguage", b =>
@@ -720,6 +762,12 @@ namespace CodeLearn.Api.Migrations
                     b.Property<int?>("ExecutionTimeMs")
                         .HasColumnType("integer")
                         .HasColumnName("execution_time_ms");
+
+                    b.Property<bool>("IsOvertime")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(false)
+                        .HasColumnName("is_overtime");
 
                     b.Property<DateTimeOffset?>("JudgedAt")
                         .HasColumnType("timestamp with time zone")
@@ -894,6 +942,18 @@ namespace CodeLearn.Api.Migrations
                     b.Property<Guid>("FirstAcceptedSubmissionId")
                         .HasColumnType("uuid")
                         .HasColumnName("first_accepted_submission_id");
+
+                    b.Property<bool>("IsOvertime")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(false)
+                        .HasColumnName("is_overtime");
+
+                    b.Property<int>("PointsAwarded")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(0)
+                        .HasColumnName("points_awarded");
 
                     b.Property<DateTimeOffset>("SolvedAt")
                         .ValueGeneratedOnAdd()
@@ -1320,9 +1380,21 @@ namespace CodeLearn.Api.Migrations
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("last_embedded_at");
 
+                    b.Property<string>("LessonType")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)")
+                        .HasDefaultValue("Theory")
+                        .HasColumnName("lesson_type");
+
                     b.Property<int>("OrderIndex")
                         .HasColumnType("integer")
                         .HasColumnName("order_index");
+
+                    b.Property<Guid?>("ProblemId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("problem_id");
 
                     b.Property<string>("Slug")
                         .IsRequired()
@@ -1348,12 +1420,16 @@ namespace CodeLearn.Api.Migrations
 
                     b.HasKey("Id");
 
+                    b.HasIndex("ProblemId");
+
                     b.HasIndex("ChapterId", "OrderIndex")
                         .IsUnique();
 
                     b.ToTable("lessons", null, t =>
                         {
                             t.HasCheckConstraint("ck_lessons_embedding_status", "embedding_status IN ('Pending', 'Synced', 'Failed')");
+
+                            t.HasCheckConstraint("ck_lessons_type", "lesson_type IN ('Theory', 'Practice')");
                         });
                 });
 
@@ -1504,6 +1580,23 @@ namespace CodeLearn.Api.Migrations
                         .WithMany()
                         .HasForeignKey("LessonId")
                         .OnDelete(DeleteBehavior.SetNull);
+                });
+
+            modelBuilder.Entity("CodeLearn.Judge.Entities.ProblemAttempt", b =>
+                {
+                    b.HasOne("CodeLearn.Judge.Entities.Problem", "Problem")
+                        .WithMany()
+                        .HasForeignKey("ProblemId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("CodeLearn.Identity.Entities.User", null)
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Problem");
                 });
 
             modelBuilder.Entity("CodeLearn.Judge.Entities.ProblemLanguage", b =>
@@ -1689,6 +1782,11 @@ namespace CodeLearn.Api.Migrations
                         .HasForeignKey("ChapterId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
+
+                    b.HasOne("CodeLearn.Judge.Entities.Problem", null)
+                        .WithMany()
+                        .HasForeignKey("ProblemId")
+                        .OnDelete(DeleteBehavior.SetNull);
 
                     b.Navigation("Chapter");
                 });

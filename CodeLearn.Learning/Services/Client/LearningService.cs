@@ -235,7 +235,9 @@ public sealed partial class LearningService(
                                 l.Title,
                                 l.Slug,
                                 l.DurationMinutes,
-                                l.OrderIndex
+                                l.OrderIndex,
+                                l.LessonType,
+                                l.ProblemId
                             })
                             .ToList()
                     })
@@ -289,7 +291,9 @@ public sealed partial class LearningService(
                     l.DurationMinutes,
                     l.OrderIndex,
                     completedLessonIds.Contains(l.Id),
-                    lockedLessonIds.Contains(l.Id))).ToList()))
+                    lockedLessonIds.Contains(l.Id),
+                    l.LessonType,
+                    l.ProblemId)).ToList()))
             .ToList();
 
         var totalLessons = chapters.Sum(ch => ch.Lessons.Count);
@@ -536,6 +540,8 @@ public sealed partial class LearningService(
                 l.IsPublished,
                 l.EmbeddingStatus,
                 l.LastEmbeddedAt,
+                l.LessonType,
+                l.ProblemId,
                 Chapter = new LessonChapterSummaryDto(l.Chapter.Id, l.Chapter.Title, l.Chapter.OrderIndex),
                 CourseId = l.Chapter.CourseId,
                 CourseCategoryId = l.Chapter.Course.CategoryId,
@@ -592,7 +598,9 @@ public sealed partial class LearningService(
                         l.Title,
                         l.Slug,
                         l.DurationMinutes,
-                        l.OrderIndex
+                        l.OrderIndex,
+                        l.LessonType,
+                        l.ProblemId
                     })
                     .ToList()
             })
@@ -653,7 +661,9 @@ public sealed partial class LearningService(
                     l.DurationMinutes,
                     l.OrderIndex,
                     completedLessonIds.Contains(l.Id),
-                    lockedLessonIds.Contains(l.Id))).ToList()))
+                    lockedLessonIds.Contains(l.Id),
+                    l.LessonType,
+                    l.ProblemId)).ToList()))
             .ToList();
 
         var currentIndex = orderedLessonIds.IndexOf(lessonId);
@@ -676,7 +686,9 @@ public sealed partial class LearningService(
                 lessonInfo.OrderIndex,
                 lessonInfo.IsPublished,
                 lessonInfo.EmbeddingStatus,
-                lessonInfo.LastEmbeddedAt),
+                lessonInfo.LastEmbeddedAt,
+                lessonInfo.LessonType,
+                lessonInfo.ProblemId),
             lessonInfo.Chapter,
             new LessonCourseSummaryDto(
                 lessonInfo.CourseId,

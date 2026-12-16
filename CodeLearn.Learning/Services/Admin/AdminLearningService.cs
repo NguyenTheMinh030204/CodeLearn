@@ -665,7 +665,9 @@ public sealed class AdminLearningService(
                 l.EmbeddingStatus,
                 l.LastEmbeddedAt,
                 l.CreatedAt,
-                l.UpdatedAt))
+                l.UpdatedAt,
+                l.LessonType,
+                l.ProblemId))
             .ToListAsync(ct);
     }
 
@@ -673,6 +675,19 @@ public sealed class AdminLearningService(
     {
         var (chapterInfo, title, slug, contentMarkdown, videoUrl, durationMinutes, orderIndex) =
             await ValidateLessonRequestAsync(null, request, ct);
+
+        var (lessonType, problemId) = await ValidateLessonTypeAndProblemAsync(request, ct);
+
+        if (request.InsertAfterLessonId.HasValue)
+        {
+            var afterOrder = await db.Lessons
+                .AsNoTracking()
+                .Where(l => l.Id == request.InsertAfterLessonId.Value && l.ChapterId == request.ChapterId)
+                .Select(l => (int?)l.OrderIndex)
+                .FirstOrDefaultAsync(ct)
+                ?? throw new NotFoundException("Không tìm thấy bài học mốc để chèn phía sau.", "LESSON_NOT_FOUND");
+            orderIndex = afterOrder + 1;
+        }
 
         var lesson = new Lesson
         {
@@ -683,6 +698,8 @@ public sealed class AdminLearningService(
             VideoUrl = videoUrl,
             DurationMinutes = durationMinutes,
             OrderIndex = orderIndex,
+            LessonType = lessonType,
+            ProblemId = problemId,
             IsPublished = request.IsPublished,
             EmbeddingStatus = "Pending",
             LastEmbeddedAt = null
@@ -725,7 +742,9 @@ public sealed class AdminLearningService(
             lesson.EmbeddingStatus,
             lesson.LastEmbeddedAt,
             lesson.CreatedAt,
-            lesson.UpdatedAt);
+            lesson.UpdatedAt,
+            lesson.LessonType,
+            lesson.ProblemId);
     }
 
     public async Task<AdminLessonDto> UpdateLessonAsync(
@@ -743,11 +762,15 @@ public sealed class AdminLearningService(
         var sameChapter = lesson.ChapterId == request.ChapterId;
         var oldOrderIndex = lesson.OrderIndex;
 
+        var (lessonType, problemId) = await ValidateLessonTypeAndProblemAsync(request, ct);
+
         lesson.Title = title;
         lesson.Slug = slug;
         lesson.ContentMarkdown = contentMarkdown;
         lesson.VideoUrl = videoUrl;
         lesson.DurationMinutes = durationMinutes;
+        lesson.LessonType = lessonType;
+        lesson.ProblemId = problemId;
         lesson.IsPublished = request.IsPublished;
 
         if (contentChanged)
@@ -825,7 +848,9 @@ public sealed class AdminLearningService(
             lesson.EmbeddingStatus,
             lesson.LastEmbeddedAt,
             lesson.CreatedAt,
-            lesson.UpdatedAt);
+            lesson.UpdatedAt,
+            lesson.LessonType,
+            lesson.ProblemId);
     }
 
     public async Task<AdminLessonDto> UpdateLessonPublishAsync(Guid lessonId, bool isPublished, CancellationToken ct = default)
@@ -855,7 +880,9 @@ public sealed class AdminLearningService(
                 l.EmbeddingStatus,
                 l.LastEmbeddedAt,
                 l.CreatedAt,
-                l.UpdatedAt))
+                l.UpdatedAt,
+                l.LessonType,
+                l.ProblemId))
             .FirstAsync(ct);
     }
 
@@ -1218,6 +1245,26 @@ public sealed class AdminLearningService(
         }
 
         return ((chapter.CourseId, chapter.CourseTitle, chapter.Title), title, slug, contentMarkdown, videoUrl, durationMinutes, orderIndex);
+    }
+
+    private async Task<(string LessonType, Guid? ProblemId)> ValidateLessonTypeAndProblemAsync(
+        UpsertLessonRequest request,
+        CancellationToken ct)
+    {
+        var normalizedType = string.Equals(request.LessonType?.Trim(), "Practice", StringComparison.OrdinalIgnoreCase)
+            ? "Practice"
+            : "Theory";
+
+        if (normalizedType == "Practice")
+        {
+            if (!request.ProblemId.HasValue || !await db.ProblemExistsAsync(request.ProblemId.Value, ct))
+            {
+                throw new NotFoundException("Vui lòng chọn bài tập lập trình hợp lệ cho mục thực hành.", "PROBLEM_NOT_FOUND");
+            }
+            return ("Practice", request.ProblemId.Value);
+        }
+
+        return ("Theory", null);
     }
 
     private async Task<(string LessonTitle, string Title, string ResourceType, string Url, long? FileSizeBytes)>

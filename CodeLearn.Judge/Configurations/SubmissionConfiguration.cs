@@ -30,6 +30,7 @@ public sealed class SubmissionConfiguration : IEntityTypeConfiguration<Submissio
         builder.Property(x => x.MemoryUsedKb).HasColumnName("memory_used_kb");
         builder.Property(x => x.CompileOutput).HasColumnName("compile_output");
         builder.Property(x => x.ErrorMessage).HasColumnName("error_message");
+        builder.Property(x => x.IsOvertime).HasColumnName("is_overtime").HasDefaultValue(false).IsRequired();
         builder.Property(x => x.SubmittedAt).HasColumnName("submitted_at").HasDefaultValueSql("NOW()").IsRequired();
         builder.Property(x => x.JudgedAt).HasColumnName("judged_at");
 

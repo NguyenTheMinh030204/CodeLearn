@@ -85,7 +85,9 @@ public sealed record AdminLessonDto(
     string EmbeddingStatus,
     DateTimeOffset? LastEmbeddedAt,
     DateTimeOffset CreatedAt,
-    DateTimeOffset UpdatedAt);
+    DateTimeOffset UpdatedAt,
+    string LessonType = "Theory",
+    Guid? ProblemId = null);
 
 public sealed record UpsertLessonRequest(
     Guid ChapterId,
@@ -95,7 +97,10 @@ public sealed record UpsertLessonRequest(
     string? VideoUrl,
     int? DurationMinutes,
     int OrderIndex,
-    bool IsPublished);
+    bool IsPublished,
+    string LessonType = "Theory",
+    Guid? ProblemId = null,
+    Guid? InsertAfterLessonId = null);
 
 public sealed record LessonEmbedResponse(
     Guid LessonId,

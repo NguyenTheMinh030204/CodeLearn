@@ -13,7 +13,10 @@ public sealed class ProblemConfiguration : IEntityTypeConfiguration<Problem>
             t.HasCheckConstraint("ck_problems_difficulty", "difficulty IN ('Easy', 'Medium', 'Hard')");
             t.HasCheckConstraint("ck_problems_time_limit", "time_limit_ms > 0");
             t.HasCheckConstraint("ck_problems_memory_limit", "memory_limit_kb > 0");
-            t.HasCheckConstraint("ck_problems_type", "problem_type IN ('Algorithm', 'DatabaseSQL', 'ShellScript', 'FrontendLogic')");
+            t.HasCheckConstraint(
+                "ck_problems_type",
+                "problem_type IN ('Algorithm', 'DatabaseSQL', 'ShellScript', 'FrontendLogic', 'FrontendUI', 'OOP', 'DebugFix', 'ApiBackend')");
+            t.HasCheckConstraint("ck_problems_attempt_duration", "attempt_duration_minutes IS NULL OR attempt_duration_minutes > 0");
         });
 
         builder.HasKey(x => x.Id);
@@ -35,6 +38,7 @@ public sealed class ProblemConfiguration : IEntityTypeConfiguration<Problem>
         builder.Property(x => x.MemoryLimitKb).HasColumnName("memory_limit_kb").HasDefaultValue(262144).IsRequired();
         builder.Property(x => x.ProblemType).HasColumnName("problem_type").HasMaxLength(30).HasDefaultValue("Algorithm").IsRequired();
         builder.Property(x => x.SqlInitScript).HasColumnName("sql_init_script");
+        builder.Property(x => x.AttemptDurationMinutes).HasColumnName("attempt_duration_minutes");
         builder.Property(x => x.IsPublished).HasColumnName("is_published").HasDefaultValue(true).IsRequired();
         builder.Property(x => x.CreatedBy).HasColumnName("created_by");
         builder.Property(x => x.CreatedAt).HasColumnName("created_at").HasDefaultValueSql("NOW()").IsRequired();

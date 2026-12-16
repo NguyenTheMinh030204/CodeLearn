@@ -11,6 +11,7 @@ public sealed class LessonConfiguration : IEntityTypeConfiguration<Lesson>
         builder.ToTable("lessons", t =>
         {
             t.HasCheckConstraint("ck_lessons_embedding_status", "embedding_status IN ('Pending', 'Synced', 'Failed')");
+            t.HasCheckConstraint("ck_lessons_type", "lesson_type IN ('Theory', 'Practice')");
         });
 
         builder.HasKey(x => x.Id);
@@ -23,6 +24,8 @@ public sealed class LessonConfiguration : IEntityTypeConfiguration<Lesson>
         builder.Property(x => x.VideoUrl).HasColumnName("video_url");
         builder.Property(x => x.DurationMinutes).HasColumnName("duration_minutes");
         builder.Property(x => x.OrderIndex).HasColumnName("order_index").IsRequired();
+        builder.Property(x => x.LessonType).HasColumnName("lesson_type").HasMaxLength(20).HasDefaultValue("Theory").IsRequired();
+        builder.Property(x => x.ProblemId).HasColumnName("problem_id");
         builder.Property(x => x.IsPublished).HasColumnName("is_published").HasDefaultValue(true).IsRequired();
         builder.Property(x => x.EmbeddingStatus).HasColumnName("embedding_status").HasMaxLength(20).HasDefaultValue("Pending").IsRequired();
         builder.Property(x => x.LastEmbeddedAt).HasColumnName("last_embedded_at");

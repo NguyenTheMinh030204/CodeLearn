@@ -14,6 +14,7 @@ public sealed class Submission : BaseEntity
     public int? MemoryUsedKb { get; set; }
     public string? CompileOutput { get; set; }
     public string? ErrorMessage { get; set; }
+    public bool IsOvertime { get; set; }
     public DateTimeOffset SubmittedAt { get; set; }
     public DateTimeOffset? JudgedAt { get; set; }
 

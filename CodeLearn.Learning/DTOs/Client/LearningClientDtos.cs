@@ -46,7 +46,9 @@ public sealed record LessonOutlineDto(
     int? DurationMinutes,
     int OrderIndex,
     bool IsCompleted,
-    bool IsLocked = false);
+    bool IsLocked = false,
+    string LessonType = "Theory",
+    Guid? ProblemId = null);
 
 public sealed record ChapterOutlineDto(
     Guid Id,
@@ -128,7 +130,9 @@ public sealed record LessonContentDto(
     int OrderIndex,
     bool IsPublished,
     string EmbeddingStatus,
-    DateTimeOffset? LastEmbeddedAt);
+    DateTimeOffset? LastEmbeddedAt,
+    string LessonType = "Theory",
+    Guid? ProblemId = null);
 
 public sealed record LessonChapterSummaryDto(
     Guid Id,
