@@ -97,6 +97,10 @@ services:
       ENABLE_WAIT_RESULT: "true"
       ENABLE_COMPILER_OPTIONS: "true"
       ENABLE_COMMAND_LINE_ARGUMENTS: "true"
+      ENABLE_PER_PROCESS_AND_THREAD_TIME_LIMIT: "true"
+      ENABLE_PER_PROCESS_AND_THREAD_MEMORY_LIMIT: "true"
+      MAX_MEMORY_LIMIT: "4096000"
+      MAX_CPU_TIME_LIMIT: "15"
     depends_on:
       judge0-db:
         condition: service_healthy
@@ -111,7 +115,7 @@ services:
     image: judge0/judge0:1.13.1
     container_name: codelearn-judge0-worker
     restart: unless-stopped
-    mem_limit: 512m
+    mem_limit: 1024m
     command: ["./scripts/workers"]
     privileged: true
     environment:
@@ -125,6 +129,10 @@ services:
       ENABLE_WAIT_RESULT: "true"
       ENABLE_COMPILER_OPTIONS: "true"
       ENABLE_COMMAND_LINE_ARGUMENTS: "true"
+      ENABLE_PER_PROCESS_AND_THREAD_TIME_LIMIT: "true"
+      ENABLE_PER_PROCESS_AND_THREAD_MEMORY_LIMIT: "true"
+      MAX_MEMORY_LIMIT: "4096000"
+      MAX_CPU_TIME_LIMIT: "15"
     depends_on:
       judge0-server:
         condition: service_started
