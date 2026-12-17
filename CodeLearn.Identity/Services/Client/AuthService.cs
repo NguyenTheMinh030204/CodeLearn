@@ -6,6 +6,7 @@ using CodeLearn.Identity.DTOs.Client;
 using CodeLearn.Identity.Entities;
 using CodeLearn.Shared.Caching;
 using CodeLearn.Shared.Exceptions;
+using CodeLearn.Shared.Notifications;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
@@ -18,7 +19,8 @@ public sealed class AuthService(
     ITokenService tokenService,
     IEmailService emailService,
     IRedisCacheService redis,
-    IConfiguration configuration) : IAuthService
+    IConfiguration configuration,
+    INotificationDispatcher notificationDispatcher) : IAuthService
 {
     private static readonly TimeSpan OtpTtl = TimeSpan.FromMinutes(2);
     private static readonly TimeSpan PendingRegisterTtl = TimeSpan.FromMinutes(15);
@@ -129,6 +131,13 @@ public sealed class AuthService(
         await redis.DeleteAsync(OtpCooldownKey("verify", email));
         await redis.DeleteAsync(OtpAttemptsKey("verify", email));
         await redis.DeleteAsync(OtpSendCountKey("verify", email));
+
+        await notificationDispatcher.DispatchAsync(new NotificationMessage(
+            user.Id,
+            NotificationCategories.System,
+            "Chào mừng bạn đến với CodeLearn",
+            "Tài khoản của bạn đã được xác thực thành công. Hãy bắt đầu khám phá khóa học và luyện tập lập trình ngay hôm nay.",
+            "/app/courses"), ct);
     }
 
     public async Task ResendOtpAsync(ResendOtpRequest request, CancellationToken ct = default)
@@ -310,6 +319,13 @@ public sealed class AuthService(
         await redis.DeleteAsync(LoginLockKey(email));
         await redis.DeleteAsync(LoginFailKey(email));
         await tokenService.RevokeSessionAsync(user.Id);
+
+        await notificationDispatcher.DispatchAsync(new NotificationMessage(
+            user.Id,
+            NotificationCategories.System,
+            "Mật khẩu tài khoản đã được đặt lại",
+            "Mật khẩu của bạn vừa được đặt lại thành công. Nếu không phải bạn thực hiện, hãy liên hệ quản trị viên ngay.",
+            "/app/profile"), ct);
     }
 
     private async Task IssueOtpAsync(string email, string type, string subject, string purpose, CancellationToken ct)

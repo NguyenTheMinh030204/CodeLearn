@@ -15,7 +15,8 @@ public sealed class AuditSaveChangesInterceptor(IHttpContextAccessor httpContext
     private static readonly HashSet<string> IgnoredEntities = new(StringComparer.Ordinal)
     {
         nameof(AuditLog),
-        "LessonEmbedding"
+        "LessonEmbedding",
+        "Notification"
     };
 
     private static readonly HashSet<string> SensitiveProperties = new(StringComparer.OrdinalIgnoreCase)

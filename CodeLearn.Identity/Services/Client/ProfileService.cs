@@ -3,6 +3,7 @@ using CodeLearn.Identity.DTOs.Client;
 using CodeLearn.Identity.Entities;
 using CodeLearn.Shared.Caching;
 using CodeLearn.Shared.Exceptions;
+using CodeLearn.Shared.Notifications;
 using CodeLearn.Shared.Storage;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
@@ -16,7 +17,8 @@ public sealed class ProfileService(
     IStorageService storageService,
     ITokenService tokenService,
     IRedisCacheService redis,
-    IConfiguration configuration) : IProfileService
+    IConfiguration configuration,
+    INotificationDispatcher notificationDispatcher) : IProfileService
 {
     private const long MaxAvatarSizeBytes = 2 * 1024 * 1024;
     private const int DefaultChangePasswordMaxFailedAttempts = 5;
@@ -183,6 +185,13 @@ public sealed class ProfileService(
         await db.SaveChangesAsync(ct);
         await redis.DeleteAsync(ChangePasswordFailKey(user.Id));
         await tokenService.RevokeSessionAsync(user.Id);
+
+        await notificationDispatcher.DispatchAsync(new NotificationMessage(
+            user.Id,
+            NotificationCategories.System,
+            "Mật khẩu tài khoản đã được thay đổi",
+            "Mật khẩu đăng nhập của bạn vừa được cập nhật thành công và các phiên cũ đã được thu hồi.",
+            "/app/profile"), ct);
     }
 
     private async Task HandleFailedChangePasswordAttemptAsync(Guid userId)
