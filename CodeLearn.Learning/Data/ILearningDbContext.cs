@@ -17,6 +17,8 @@ public interface ILearningDbContext
     DbSet<LessonProgress> LessonProgresses { get; }
     DbSet<CourseReview> CourseReviews { get; }
     DbSet<FaqItem> FaqItems { get; }
+    DbSet<Roadmap> Roadmaps { get; }
+    DbSet<RoadmapCourse> RoadmapCourses { get; }
     DatabaseFacade Database { get; }
 
     Task<IReadOnlyList<RelatedProblemDto>> GetPublishedRelatedProblemsAsync(Guid lessonId, CancellationToken ct = default);
@@ -29,6 +31,9 @@ public interface ILearningDbContext
     Task ReplaceLessonEmbeddingsAsync(
         Guid lessonId,
         IReadOnlyList<(int ChunkIndex, string ChunkContent, float[] Embedding)> chunks,
+        CancellationToken ct = default);
+    Task<IReadOnlyList<(Guid BadgeId, string Code, string Name)>> EvaluateAndUnlockBadgesForLearningAsync(
+        Guid userId,
         CancellationToken ct = default);
 
     Task<int> SaveChangesAsync(CancellationToken cancellationToken = default);
