@@ -1,4 +1,5 @@
 using CodeLearn.Api.Data;
+using CodeLearn.Api.Modules.Judge.Endpoints;
 using CodeLearn.Api.Modules.Judge.Endpoints.Admin;
 using CodeLearn.Api.Modules.Judge.Endpoints.Client;
 using CodeLearn.Api.Modules.Judge.Hubs;
@@ -6,6 +7,7 @@ using CodeLearn.Api.Modules.Judge.Services;
 using CodeLearn.Judge.Data;
 using CodeLearn.Judge.Services.Admin;
 using CodeLearn.Judge.Services.Client;
+using CodeLearn.Judge.Services.Contest;
 using CodeLearn.Judge.Services.Judge;
 
 namespace CodeLearn.Api.Modules.Judge;
@@ -19,6 +21,7 @@ public static class JudgeModuleExtensions
         services.AddScoped<IJudgeDbContext>(sp => sp.GetRequiredService<CodeLearnDbContext>());
         services.AddScoped<IJudgeService, JudgeService>();
         services.AddScoped<IAdminJudgeService, AdminJudgeService>();
+        services.AddScoped<IContestService, ContestService>();
 
         services.AddHttpClient<IJudge0Client, Judge0Client>((sp, client) =>
         {
@@ -38,6 +41,7 @@ public static class JudgeModuleExtensions
     {
         app.MapJudgeClientEndpoints();
         app.MapAdminJudgeEndpoints();
+        app.MapContestEndpoints();
         app.MapHub<JudgeHub>("/hubs/judge");
         return app;
     }

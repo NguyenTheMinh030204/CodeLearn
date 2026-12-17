@@ -8,6 +8,7 @@ public sealed class Submission : BaseEntity
     public Guid UserId { get; set; }
     public Guid ProblemId { get; set; }
     public Guid LanguageId { get; set; }
+    public Guid? ContestId { get; set; }
     public string SourceCode { get; set; } = string.Empty;
     public string Status { get; set; } = "Pending";
     public int? ExecutionTimeMs { get; set; }

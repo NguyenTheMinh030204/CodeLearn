@@ -120,7 +120,8 @@ public sealed record RunCodeResultDto(
 public sealed record SubmitCodeRequest(
     Guid ProblemId,
     Guid LanguageId,
-    string SourceCode);
+    string SourceCode,
+    Guid? ContestId = null);
 
 public sealed record SubmitCodeResponseDto(
     Guid SubmissionId,

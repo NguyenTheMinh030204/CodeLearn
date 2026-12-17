@@ -11,6 +11,7 @@ using CodeLearn.Api.Modules.Analytics;
 using CodeLearn.Api.Modules.Identity;
 using CodeLearn.Api.Modules.Judge;
 using CodeLearn.Api.Modules.Learning;
+using CodeLearn.Api.Modules.Notifications;
 using CodeLearn.Shared.Caching;
 using CodeLearn.Shared.Exceptions;
 using CodeLearn.Shared.Storage;
@@ -91,7 +92,8 @@ builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
             {
                 var accessToken = context.Request.Query["access_token"];
                 var path = context.HttpContext.Request.Path;
-                if (!string.IsNullOrEmpty(accessToken) && path.StartsWithSegments("/hubs/judge"))
+                if (!string.IsNullOrEmpty(accessToken) &&
+                    (path.StartsWithSegments("/hubs/judge") || path.StartsWithSegments("/hubs/notifications")))
                 {
                     context.Token = accessToken;
                 }
@@ -176,6 +178,7 @@ builder.Services.AddIdentityModule();
 builder.Services.AddLearningModule();
 builder.Services.AddJudgeModule(builder.Configuration);
 builder.Services.AddAnalyticsModule();
+builder.Services.AddNotificationModule();
 builder.Services.AddSignalR();
 builder.Services.AddScoped<IAuditLogService, AuditLogService>();
 builder.Services.Configure<AuditRetentionOptions>(
@@ -240,6 +243,7 @@ app.MapLearningEndpoints();
 app.MapJudgeEndpoints();
 app.MapAnalyticsEndpoints();
 app.MapAdminAuditLogEndpoints();
+app.MapNotificationModule();
 
 app.Run();
 

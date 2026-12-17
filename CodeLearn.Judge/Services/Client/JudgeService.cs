@@ -429,15 +429,56 @@ public sealed class JudgeService(
         }
 
         var (problem, language) = await ValidateProblemAndLanguageAsync(request.ProblemId, request.LanguageId, ct);
-        var isOvertime = await CheckAttemptAndOvertimeAsync(userId, problem, ct);
-
         var now = DateTimeOffset.UtcNow;
+
+        bool isOvertime;
+        if (request.ContestId.HasValue)
+        {
+            var contest = await db.Contests
+                .AsNoTracking()
+                .FirstOrDefaultAsync(c => c.Id == request.ContestId.Value && c.IsPublished, ct)
+                ?? throw new NotFoundException("Không tìm thấy kỳ thi.", "CONTEST_NOT_FOUND");
+
+            if (now < contest.StartAt)
+            {
+                throw new AppException("Kỳ thi chưa bắt đầu, chưa thể nộp bài.", 400, "CONTEST_NOT_STARTED");
+            }
+
+            if (now > contest.EndAt)
+            {
+                throw new AppException("Kỳ thi đã kết thúc, không thể nộp bài thêm.", 400, "CONTEST_ENDED");
+            }
+
+            var isParticipant = await db.ContestParticipants
+                .AsNoTracking()
+                .AnyAsync(p => p.ContestId == contest.Id && p.UserId == userId, ct);
+            if (!isParticipant)
+            {
+                throw new ForbiddenException("Bạn cần đăng ký tham gia kỳ thi trước khi nộp bài.", "CONTEST_NOT_REGISTERED");
+            }
+
+            var inContest = await db.ContestProblems
+                .AsNoTracking()
+                .AnyAsync(cp => cp.ContestId == contest.Id && cp.ProblemId == problem.Id, ct);
+            if (!inContest)
+            {
+                throw new AppException("Bài tập này không thuộc kỳ thi hiện tại.", 400, "PROBLEM_NOT_IN_CONTEST");
+            }
+
+            isOvertime = false;
+        }
+        else
+        {
+            isOvertime = await CheckAttemptAndOvertimeAsync(userId, problem, ct);
+        }
+
         var submission = new Submission
         {
             Code = GenerateSubmissionCode(now),
             UserId = userId,
             ProblemId = problem.Id,
             LanguageId = language.Id,
+            ContestId = request.ContestId,
             SourceCode = request.SourceCode,
             Status = "Pending",
             IsOvertime = isOvertime,

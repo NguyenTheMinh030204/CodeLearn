@@ -10,6 +10,25 @@ namespace CodeLearn.Api.Modules.Judge.Hubs;
 public sealed class JudgeHub(CodeLearnDbContext db) : Hub
 {
     public static string GetGroupName(Guid submissionId) => $"submission:{submissionId}";
+    public static string GetContestGroupName(Guid contestId) => $"contest:{contestId}";
+
+    public async Task JoinContestGroup(string contestId)
+    {
+        if (!Guid.TryParse(contestId, out var parsedId))
+        {
+            throw new HubException("Mã kỳ thi không hợp lệ.");
+        }
+
+        await Groups.AddToGroupAsync(Context.ConnectionId, GetContestGroupName(parsedId));
+    }
+
+    public async Task LeaveContestGroup(string contestId)
+    {
+        if (Guid.TryParse(contestId, out var parsedId))
+        {
+            await Groups.RemoveFromGroupAsync(Context.ConnectionId, GetContestGroupName(parsedId));
+        }
+    }
 
     public async Task JoinSubmissionGroup(string submissionId)
     {

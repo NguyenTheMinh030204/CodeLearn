@@ -392,6 +392,54 @@ namespace CodeLearn.Api.Migrations
                     b.ToTable("user_badges", (string)null);
                 });
 
+            modelBuilder.Entity("CodeLearn.Api.Modules.Notifications.Entities.Notification", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Category")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<bool>("IsRead")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(false);
+
+                    b.Property<string>("LinkUrl")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)");
+
+                    b.Property<DateTimeOffset?>("ReadAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Summary")
+                        .IsRequired()
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)");
+
+                    b.Property<string>("Title")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("UserId", "CreatedAt");
+
+                    b.HasIndex("UserId", "IsRead");
+
+                    b.ToTable("notifications", (string)null);
+                });
+
             modelBuilder.Entity("CodeLearn.Identity.Entities.User", b =>
                 {
                     b.Property<Guid>("Id")
@@ -506,6 +554,112 @@ namespace CodeLearn.Api.Migrations
                     b.HasIndex("LanguageId");
 
                     b.ToTable("category_languages", (string)null);
+                });
+
+            modelBuilder.Entity("CodeLearn.Judge.Entities.Contest", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Code")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("CreatedBy")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Description")
+                        .HasMaxLength(2000)
+                        .HasColumnType("character varying(2000)");
+
+                    b.Property<DateTimeOffset>("EndAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<bool>("IsPublished")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(true);
+
+                    b.Property<int>("PenaltyMinutes")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(20);
+
+                    b.Property<DateTimeOffset>("StartAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Title")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("Code")
+                        .IsUnique();
+
+                    b.HasIndex("CreatedBy");
+
+                    b.HasIndex("IsPublished", "StartAt", "EndAt");
+
+                    b.ToTable("contests", (string)null);
+                });
+
+            modelBuilder.Entity("CodeLearn.Judge.Entities.ContestParticipant", b =>
+                {
+                    b.Property<Guid>("ContestId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("RegisteredAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("ContestId", "UserId");
+
+                    b.HasIndex("UserId");
+
+                    b.ToTable("contest_participants", (string)null);
+                });
+
+            modelBuilder.Entity("CodeLearn.Judge.Entities.ContestProblem", b =>
+                {
+                    b.Property<Guid>("ContestId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("ProblemId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Label")
+                        .IsRequired()
+                        .HasMaxLength(8)
+                        .HasColumnType("character varying(8)");
+
+                    b.Property<int>("OrderIndex")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("Points")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(100);
+
+                    b.HasKey("ContestId", "ProblemId");
+
+                    b.HasIndex("ProblemId");
+
+                    b.HasIndex("ContestId", "OrderIndex")
+                        .IsUnique();
+
+                    b.ToTable("contest_problems", (string)null);
                 });
 
             modelBuilder.Entity("CodeLearn.Judge.Entities.Problem", b =>
@@ -755,6 +909,9 @@ namespace CodeLearn.Api.Migrations
                         .HasColumnType("text")
                         .HasColumnName("compile_output");
 
+                    b.Property<Guid?>("ContestId")
+                        .HasColumnType("uuid");
+
                     b.Property<string>("ErrorMessage")
                         .HasColumnType("text")
                         .HasColumnName("error_message");
@@ -812,6 +969,8 @@ namespace CodeLearn.Api.Migrations
 
                     b.HasIndex("Code")
                         .IsUnique();
+
+                    b.HasIndex("ContestId");
 
                     b.HasIndex("LanguageId");
 
@@ -1466,6 +1625,73 @@ namespace CodeLearn.Api.Migrations
                     b.ToTable("lesson_progresses", (string)null);
                 });
 
+            modelBuilder.Entity("CodeLearn.Learning.Entities.Roadmap", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Code")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("CreatedBy")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Description")
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)");
+
+                    b.Property<bool>("IsPublished")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(true);
+
+                    b.Property<string>("Title")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("Code")
+                        .IsUnique();
+
+                    b.HasIndex("CreatedBy");
+
+                    b.HasIndex("IsPublished");
+
+                    b.ToTable("roadmaps", (string)null);
+                });
+
+            modelBuilder.Entity("CodeLearn.Learning.Entities.RoadmapCourse", b =>
+                {
+                    b.Property<Guid>("RoadmapId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("CourseId")
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("OrderIndex")
+                        .HasColumnType("integer");
+
+                    b.HasKey("RoadmapId", "CourseId");
+
+                    b.HasIndex("CourseId");
+
+                    b.HasIndex("RoadmapId", "OrderIndex")
+                        .IsUnique();
+
+                    b.ToTable("roadmap_courses", (string)null);
+                });
+
             modelBuilder.Entity("CodeLearn.AI.Entities.AiConversation", b =>
                 {
                     b.HasOne("CodeLearn.Learning.Entities.Course", null)
@@ -1546,6 +1772,15 @@ namespace CodeLearn.Api.Migrations
                     b.Navigation("Badge");
                 });
 
+            modelBuilder.Entity("CodeLearn.Api.Modules.Notifications.Entities.Notification", b =>
+                {
+                    b.HasOne("CodeLearn.Identity.Entities.User", null)
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
             modelBuilder.Entity("CodeLearn.Judge.Entities.CategoryLanguage", b =>
                 {
                     b.HasOne("CodeLearn.Learning.Entities.Category", null)
@@ -1561,6 +1796,50 @@ namespace CodeLearn.Api.Migrations
                         .IsRequired();
 
                     b.Navigation("Language");
+                });
+
+            modelBuilder.Entity("CodeLearn.Judge.Entities.Contest", b =>
+                {
+                    b.HasOne("CodeLearn.Identity.Entities.User", null)
+                        .WithMany()
+                        .HasForeignKey("CreatedBy")
+                        .OnDelete(DeleteBehavior.SetNull);
+                });
+
+            modelBuilder.Entity("CodeLearn.Judge.Entities.ContestParticipant", b =>
+                {
+                    b.HasOne("CodeLearn.Judge.Entities.Contest", "Contest")
+                        .WithMany("Participants")
+                        .HasForeignKey("ContestId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("CodeLearn.Identity.Entities.User", null)
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Contest");
+                });
+
+            modelBuilder.Entity("CodeLearn.Judge.Entities.ContestProblem", b =>
+                {
+                    b.HasOne("CodeLearn.Judge.Entities.Contest", "Contest")
+                        .WithMany("Problems")
+                        .HasForeignKey("ContestId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("CodeLearn.Judge.Entities.Problem", "Problem")
+                        .WithMany()
+                        .HasForeignKey("ProblemId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Contest");
+
+                    b.Navigation("Problem");
                 });
 
             modelBuilder.Entity("CodeLearn.Judge.Entities.Problem", b =>
@@ -1620,6 +1899,11 @@ namespace CodeLearn.Api.Migrations
 
             modelBuilder.Entity("CodeLearn.Judge.Entities.Submission", b =>
                 {
+                    b.HasOne("CodeLearn.Judge.Entities.Contest", null)
+                        .WithMany()
+                        .HasForeignKey("ContestId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
                     b.HasOne("CodeLearn.Judge.Entities.ProgrammingLanguage", "Language")
                         .WithMany()
                         .HasForeignKey("LanguageId")
@@ -1808,6 +2092,33 @@ namespace CodeLearn.Api.Migrations
                     b.Navigation("Lesson");
                 });
 
+            modelBuilder.Entity("CodeLearn.Learning.Entities.Roadmap", b =>
+                {
+                    b.HasOne("CodeLearn.Identity.Entities.User", null)
+                        .WithMany()
+                        .HasForeignKey("CreatedBy")
+                        .OnDelete(DeleteBehavior.SetNull);
+                });
+
+            modelBuilder.Entity("CodeLearn.Learning.Entities.RoadmapCourse", b =>
+                {
+                    b.HasOne("CodeLearn.Learning.Entities.Course", "Course")
+                        .WithMany()
+                        .HasForeignKey("CourseId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("CodeLearn.Learning.Entities.Roadmap", "Roadmap")
+                        .WithMany("Courses")
+                        .HasForeignKey("RoadmapId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Course");
+
+                    b.Navigation("Roadmap");
+                });
+
             modelBuilder.Entity("CodeLearn.AI.Entities.AiConversation", b =>
                 {
                     b.Navigation("Messages");
@@ -1816,6 +2127,13 @@ namespace CodeLearn.Api.Migrations
             modelBuilder.Entity("CodeLearn.Analytics.Entities.Badge", b =>
                 {
                     b.Navigation("UserBadges");
+                });
+
+            modelBuilder.Entity("CodeLearn.Judge.Entities.Contest", b =>
+                {
+                    b.Navigation("Participants");
+
+                    b.Navigation("Problems");
                 });
 
             modelBuilder.Entity("CodeLearn.Judge.Entities.Problem", b =>
@@ -1863,6 +2181,11 @@ namespace CodeLearn.Api.Migrations
                     b.Navigation("LearningResources");
 
                     b.Navigation("LessonProgresses");
+                });
+
+            modelBuilder.Entity("CodeLearn.Learning.Entities.Roadmap", b =>
+                {
+                    b.Navigation("Courses");
                 });
 #pragma warning restore 612, 618
         }

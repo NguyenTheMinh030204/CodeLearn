@@ -11,4 +11,9 @@ public sealed class SignalRJudgeHubNotifier(IHubContext<JudgeHub> hubContext) : 
         => hubContext.Clients
             .Group(JudgeHub.GetGroupName(payload.SubmissionId))
             .SendAsync("SubmissionGraded", payload, ct);
+
+    public Task NotifyContestStandingsUpdatedAsync(Guid contestId, CancellationToken ct = default)
+        => hubContext.Clients
+            .Group(JudgeHub.GetContestGroupName(contestId))
+            .SendAsync("ContestStandingsUpdated", new { contestId }, ct);
 }

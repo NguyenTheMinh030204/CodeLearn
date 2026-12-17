@@ -1,0 +1,81 @@
+using CodeLearn.Judge.Entities;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Metadata.Builders;
+
+namespace CodeLearn.Judge.Configurations;
+
+public sealed class ContestConfiguration : IEntityTypeConfiguration<Contest>
+{
+    public void Configure(EntityTypeBuilder<Contest> builder)
+    {
+        builder.ToTable("contests");
+
+        builder.HasKey(x => x.Id);
+
+        builder.Property(x => x.Code)
+            .IsRequired()
+            .HasMaxLength(32);
+
+        builder.Property(x => x.Title)
+            .IsRequired()
+            .HasMaxLength(200);
+
+        builder.Property(x => x.Description)
+            .HasMaxLength(2000);
+
+        builder.Property(x => x.PenaltyMinutes)
+            .HasDefaultValue(20);
+
+        builder.Property(x => x.IsPublished)
+            .HasDefaultValue(true);
+
+        builder.HasIndex(x => x.Code).IsUnique();
+        builder.HasIndex(x => new { x.IsPublished, x.StartAt, x.EndAt });
+    }
+}
+
+public sealed class ContestProblemConfiguration : IEntityTypeConfiguration<ContestProblem>
+{
+    public void Configure(EntityTypeBuilder<ContestProblem> builder)
+    {
+        builder.ToTable("contest_problems");
+
+        builder.HasKey(x => new { x.ContestId, x.ProblemId });
+
+        builder.Property(x => x.Label)
+            .IsRequired()
+            .HasMaxLength(8);
+
+        builder.Property(x => x.Points)
+            .HasDefaultValue(100);
+
+        builder.HasOne(x => x.Contest)
+            .WithMany(c => c.Problems)
+            .HasForeignKey(x => x.ContestId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        builder.HasOne(x => x.Problem)
+            .WithMany()
+            .HasForeignKey(x => x.ProblemId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        builder.HasIndex(x => new { x.ContestId, x.OrderIndex }).IsUnique();
+    }
+}
+
+public sealed class ContestParticipantConfiguration : IEntityTypeConfiguration<ContestParticipant>
+{
+    public void Configure(EntityTypeBuilder<ContestParticipant> builder)
+    {
+        builder.ToTable("contest_participants");
+
+        builder.HasKey(x => new { x.ContestId, x.UserId });
+
+        builder.HasOne(x => x.Contest)
+            .WithMany(c => c.Participants)
+            .HasForeignKey(x => x.ContestId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        builder.HasIndex(x => x.UserId);
+    }
+}

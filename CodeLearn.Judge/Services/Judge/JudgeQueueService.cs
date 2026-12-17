@@ -2,6 +2,7 @@ using System.Threading.Channels;
 using CodeLearn.Judge.Data;
 using CodeLearn.Judge.DTOs.Admin;
 using CodeLearn.Judge.Entities;
+using CodeLearn.Shared.Notifications;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -12,6 +13,7 @@ namespace CodeLearn.Judge.Services.Judge;
 public sealed class JudgeQueueService(
     IServiceScopeFactory scopeFactory,
     IJudgeHubNotifier hubNotifier,
+    INotificationDispatcher notificationDispatcher,
     ILogger<JudgeQueueService> logger) : BackgroundService, IJudgeSubmissionQueue
 {
     private readonly Channel<Guid> _channel = Channel.CreateUnbounded<Guid>(
@@ -174,6 +176,7 @@ public sealed class JudgeQueueService(
         submission.JudgedAt = judgedAt;
 
         var pointsAwarded = 0;
+        var isFirstSolve = false;
         IReadOnlyList<UnlockedBadgeDto> unlockedBadges = [];
 
         if (finalStatus == "Accepted")
@@ -183,6 +186,7 @@ public sealed class JudgeQueueService(
 
             if (!alreadySolved)
             {
+                isFirstSolve = true;
                 pointsAwarded = submission.Problem.LessonId is null && !submission.IsOvertime
                     ? GetDifficultyPoints(submission.Problem.Difficulty)
                     : 0;
@@ -207,6 +211,16 @@ public sealed class JudgeQueueService(
             unlockedBadges = await db.EvaluateAndUnlockBadgesAsync(submission.UserId, ct);
         }
 
+        await DispatchGradingNotificationsAsync(
+            submission,
+            finalStatus,
+            isFirstSolve,
+            pointsAwarded,
+            passedCount,
+            testCases.Count,
+            unlockedBadges,
+            ct);
+
         await NotifySafeAsync(new SubmissionGradedEvent(
             submission.Id,
             submission.Code,
@@ -219,6 +233,11 @@ public sealed class JudgeQueueService(
             submission.IsOvertime,
             unlockedBadges,
             judgedAt), ct);
+
+        if (submission.ContestId.HasValue)
+        {
+            await NotifyContestStandingsSafeAsync(submission.ContestId.Value, ct);
+        }
     }
 
     private async Task MarkSystemErrorAsync(Guid submissionId, string errorMessage, CancellationToken ct)
@@ -258,6 +277,59 @@ public sealed class JudgeQueueService(
         }
     }
 
+    private async Task DispatchGradingNotificationsAsync(
+        Submission submission,
+        string finalStatus,
+        bool isFirstSolve,
+        int pointsAwarded,
+        int passedCount,
+        int totalTestCases,
+        IReadOnlyList<UnlockedBadgeDto> unlockedBadges,
+        CancellationToken ct)
+    {
+        var messages = new List<NotificationMessage>();
+        var problemLabel = $"{submission.Problem.Code} - {submission.Problem.Title}";
+        var submissionLink = $"/app/submissions/{submission.Id}";
+
+        if (finalStatus == "Accepted" && isFirstSolve)
+        {
+            var summary = pointsAwarded > 0
+                ? $"Chúc mừng! Bài nộp của bạn vượt qua toàn bộ {totalTestCases}/{totalTestCases} test case và được cộng +{pointsAwarded} điểm."
+                : $"Chúc mừng! Bài nộp của bạn đã vượt qua toàn bộ {totalTestCases}/{totalTestCases} test case.";
+
+            messages.Add(new NotificationMessage(
+                submission.UserId,
+                NotificationCategories.Exercise,
+                $"Bài tập {problemLabel} đã đạt Accepted",
+                summary,
+                submissionLink));
+        }
+        else if (finalStatus is not "Accepted" and not "System Error")
+        {
+            messages.Add(new NotificationMessage(
+                submission.UserId,
+                NotificationCategories.Exercise,
+                $"Bài tập {problemLabel} có kết quả {finalStatus}",
+                $"Bài nộp đạt {passedCount}/{totalTestCases} test case. Hãy kiểm tra lại chi tiết kết quả và các trường hợp biên rồi thử nộp lại.",
+                submissionLink));
+        }
+
+        foreach (var badge in unlockedBadges)
+        {
+            messages.Add(new NotificationMessage(
+                submission.UserId,
+                NotificationCategories.Achievement,
+                $"Mở khóa huy hiệu: {badge.Name}",
+                $"Chúc mừng bạn đã đạt được huy hiệu \"{badge.Name}\" ({badge.Code}). Xem chi tiết tại trang Thành tích.",
+                "/app/achievements"));
+        }
+
+        if (messages.Count > 0)
+        {
+            await notificationDispatcher.DispatchManyAsync(messages, ct);
+        }
+    }
+
     private async Task NotifySafeAsync(SubmissionGradedEvent payload, CancellationToken ct)
     {
         try
@@ -267,6 +339,18 @@ public sealed class JudgeQueueService(
         catch (Exception ex)
         {
             logger.LogWarning(ex, "Không thể gửi SignalR thông báo kết quả cho bài nộp {SubmissionId}.", payload.SubmissionId);
+        }
+    }
+
+    private async Task NotifyContestStandingsSafeAsync(Guid contestId, CancellationToken ct)
+    {
+        try
+        {
+            await hubNotifier.NotifyContestStandingsUpdatedAsync(contestId, ct);
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "Không thể gửi SignalR cập nhật bảng xếp hạng kỳ thi {ContestId}.", contestId);
         }
     }
 

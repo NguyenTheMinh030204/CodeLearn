@@ -1,0 +1,783 @@
+using System.Security.Cryptography;
+using CodeLearn.Judge.Data;
+using CodeLearn.Judge.DTOs.Contest;
+using CodeLearn.Judge.Entities;
+using CodeLearn.Shared.Exceptions;
+using CodeLearn.Shared.Notifications;
+using Microsoft.EntityFrameworkCore;
+using Npgsql;
+
+namespace CodeLearn.Judge.Services.Contest;
+
+public sealed class ContestService(
+    IJudgeDbContext db,
+    INotificationDispatcher notificationDispatcher) : IContestService
+{
+    private static readonly HashSet<string> NonPenalizedStatuses = new(StringComparer.Ordinal)
+    {
+        "Pending",
+        "Running",
+        "System Error",
+        "Accepted"
+    };
+
+    public Task<IReadOnlyList<ContestSummaryDto>> GetPublishedContestsAsync(
+        Guid? currentUserId,
+        CancellationToken ct = default)
+        => LoadContestsAsync(publishedOnly: true, currentUserId, ct);
+
+    public async Task<ContestSummaryDto> GetContestDetailAsync(
+        Guid contestId,
+        Guid? currentUserId,
+        CancellationToken ct = default)
+    {
+        var list = await LoadContestsAsync(publishedOnly: true, currentUserId, ct, contestId);
+        return list.FirstOrDefault()
+            ?? throw new NotFoundException("Không tìm thấy kỳ thi.", "CONTEST_NOT_FOUND");
+    }
+
+    public async Task RegisterAsync(Guid userId, Guid contestId, CancellationToken ct = default)
+    {
+        var contest = await db.Contests
+            .AsNoTracking()
+            .FirstOrDefaultAsync(c => c.Id == contestId && c.IsPublished, ct)
+            ?? throw new NotFoundException("Không tìm thấy kỳ thi.", "CONTEST_NOT_FOUND");
+
+        var now = DateTimeOffset.UtcNow;
+        if (now > contest.EndAt)
+        {
+            throw new AppException("Kỳ thi đã kết thúc, không thể đăng ký tham gia.", 400, "CONTEST_ENDED");
+        }
+
+        var exists = await db.ContestParticipants
+            .AsNoTracking()
+            .AnyAsync(p => p.ContestId == contestId && p.UserId == userId, ct);
+
+        if (exists)
+        {
+            return;
+        }
+
+        db.ContestParticipants.Add(new ContestParticipant
+        {
+            ContestId = contestId,
+            UserId = userId,
+            RegisteredAt = now
+        });
+
+        try
+        {
+            await db.SaveChangesAsync(ct);
+        }
+        catch (DbUpdateException ex) when (ex.InnerException is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation })
+        {
+            // Concurrent registration already succeeded.
+            return;
+        }
+
+        await notificationDispatcher.DispatchAsync(new NotificationMessage(
+            userId,
+            NotificationCategories.Exercise,
+            $"Đăng ký kỳ thi thành công: {contest.Title}",
+            $"Bạn đã ghi danh vào kỳ thi {contest.Code}. Hãy chuẩn bị sẵn sàng trước giờ thi!",
+            $"/app/contests/{contest.Id}"), ct);
+    }
+
+    public async Task<ContestStandingsDto> GetStandingsAsync(
+        Guid contestId,
+        Guid? currentUserId,
+        CancellationToken ct = default)
+    {
+        var contest = await db.Contests
+            .AsNoTracking()
+            .Where(c => c.Id == contestId && c.IsPublished)
+            .Select(c => new
+            {
+                c.Id,
+                c.Code,
+                c.Title,
+                c.StartAt,
+                c.EndAt,
+                c.PenaltyMinutes,
+                Problems = c.Problems
+                    .OrderBy(cp => cp.OrderIndex)
+                    .Select(cp => new ContestProblemItemDto(
+                        cp.ProblemId,
+                        cp.Label,
+                        cp.OrderIndex,
+                        cp.Points,
+                        cp.Problem.Code,
+                        cp.Problem.Title,
+                        cp.Problem.Difficulty,
+                        "Untouched",
+                        0,
+                        null))
+                    .ToList()
+            })
+            .FirstOrDefaultAsync(ct)
+            ?? throw new NotFoundException("Không tìm thấy kỳ thi.", "CONTEST_NOT_FOUND");
+
+        var participantIds = await db.ContestParticipants
+            .AsNoTracking()
+            .Where(p => p.ContestId == contestId)
+            .Select(p => p.UserId)
+            .ToListAsync(ct);
+
+        var submissions = await db.Submissions
+            .AsNoTracking()
+            .Where(s =>
+                s.ContestId == contestId &&
+                s.SubmittedAt >= contest.StartAt &&
+                s.SubmittedAt <= contest.EndAt)
+            .OrderBy(s => s.SubmittedAt)
+            .Select(s => new
+            {
+                s.UserId,
+                s.ProblemId,
+                s.Status,
+                s.SubmittedAt
+            })
+            .ToListAsync(ct);
+
+        var allUserIds = participantIds
+            .Concat(submissions.Select(s => s.UserId))
+            .Distinct()
+            .ToList();
+
+        var userSummaries = await db.GetUserSummariesAsync(allUserIds, ct);
+
+        var subsByUser = submissions
+            .GroupBy(s => s.UserId)
+            .ToDictionary(g => g.Key, g => g.ToList());
+
+        var rawRows = new List<(
+            Guid UserId,
+            string FullName,
+            int SolvedCount,
+            int TotalPenalty,
+            int LastAcMinutes,
+            List<ContestStandingProblemCellDto> Cells)>(allUserIds.Count);
+
+        foreach (var uid in allUserIds)
+        {
+            var userSubs = subsByUser.GetValueOrDefault(uid);
+            var solvedCount = 0;
+            var totalPenalty = 0;
+            var lastAcMinutes = 0;
+            var cells = new List<ContestStandingProblemCellDto>(contest.Problems.Count);
+
+            foreach (var p in contest.Problems)
+            {
+                var pSubs = userSubs?.Where(s => s.ProblemId == p.ProblemId).ToList();
+                if (pSubs is null || pSubs.Count == 0)
+                {
+                    cells.Add(new ContestStandingProblemCellDto(p.ProblemId, p.Label, false, null, 0, 0));
+                    continue;
+                }
+
+                var firstAc = pSubs.FirstOrDefault(s => s.Status == "Accepted");
+                if (firstAc is not null)
+                {
+                    var acMinutes = Math.Max(0, (int)Math.Floor((firstAc.SubmittedAt - contest.StartAt).TotalMinutes));
+                    var wrongBeforeAc = pSubs.Count(s =>
+                        s.SubmittedAt < firstAc.SubmittedAt &&
+                        !NonPenalizedStatuses.Contains(s.Status));
+                    var problemPenalty = acMinutes + wrongBeforeAc * contest.PenaltyMinutes;
+
+                    solvedCount++;
+                    totalPenalty += problemPenalty;
+                    if (acMinutes > lastAcMinutes)
+                    {
+                        lastAcMinutes = acMinutes;
+                    }
+
+                    cells.Add(new ContestStandingProblemCellDto(
+                        p.ProblemId,
+                        p.Label,
+                        true,
+                        acMinutes,
+                        wrongBeforeAc,
+                        problemPenalty));
+                }
+                else
+                {
+                    var wrongCount = pSubs.Count(s => !NonPenalizedStatuses.Contains(s.Status));
+                    cells.Add(new ContestStandingProblemCellDto(
+                        p.ProblemId,
+                        p.Label,
+                        false,
+                        null,
+                        wrongCount,
+                        0));
+                }
+            }
+
+            var fullName = userSummaries.TryGetValue(uid, out var summary)
+                ? summary.FullName
+                : "Học viên";
+
+            rawRows.Add((uid, fullName, solvedCount, totalPenalty, lastAcMinutes, cells));
+        }
+
+        var ordered = rawRows
+            .OrderByDescending(r => r.SolvedCount)
+            .ThenBy(r => r.TotalPenalty)
+            .ThenBy(r => r.LastAcMinutes)
+            .ThenBy(r => r.FullName, StringComparer.OrdinalIgnoreCase)
+            .Select((r, idx) => new ContestStandingRowDto(
+                idx + 1,
+                r.UserId,
+                r.FullName,
+                r.SolvedCount,
+                r.TotalPenalty,
+                currentUserId.HasValue && r.UserId == currentUserId.Value,
+                r.Cells))
+            .ToList();
+
+        return new ContestStandingsDto(
+            contest.Id,
+            contest.Code,
+            contest.Title,
+            ComputeStatus(contest.StartAt, contest.EndAt, DateTimeOffset.UtcNow),
+            contest.PenaltyMinutes,
+            contest.StartAt,
+            contest.EndAt,
+            contest.Problems,
+            ordered);
+    }
+
+    public Task<IReadOnlyList<ContestSummaryDto>> GetAdminContestsAsync(CancellationToken ct = default)
+        => LoadContestsAsync(publishedOnly: false, currentUserId: null, ct);
+
+    public async Task<ContestSummaryDto> CreateContestAsync(
+        Guid adminUserId,
+        UpsertContestRequest request,
+        CancellationToken ct = default)
+    {
+        var (title, description, penaltyMinutes, orderedProblems) = await ValidateRequestAsync(request, ct);
+
+        var contest = new Entities.Contest
+        {
+            Id = Guid.NewGuid(),
+            Code = await GenerateContestCodeAsync(ct),
+            Title = title,
+            Description = description,
+            StartAt = request.StartAt.ToUniversalTime(),
+            EndAt = request.EndAt.ToUniversalTime(),
+            PenaltyMinutes = penaltyMinutes,
+            IsPublished = request.IsPublished,
+            CreatedBy = adminUserId
+        };
+
+        for (var i = 0; i < orderedProblems.Count; i++)
+        {
+            contest.Problems.Add(new ContestProblem
+            {
+                ContestId = contest.Id,
+                ProblemId = orderedProblems[i].ProblemId,
+                Label = IndexToLabel(i),
+                OrderIndex = i + 1,
+                Points = orderedProblems[i].Points
+            });
+        }
+
+        db.Contests.Add(contest);
+        try
+        {
+            await db.SaveChangesAsync(ct);
+        }
+        catch (DbUpdateException ex) when (ex.InnerException is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation })
+        {
+            contest.Code = $"CT-{RandomNumberGenerator.GetHexString(6)}";
+            await db.SaveChangesAsync(ct);
+        }
+
+        var list = await LoadContestsAsync(publishedOnly: false, currentUserId: null, ct, contest.Id);
+        return list.First();
+    }
+
+    public async Task<ContestSummaryDto> UpdateContestAsync(
+        Guid contestId,
+        UpsertContestRequest request,
+        CancellationToken ct = default)
+    {
+        var contest = await db.Contests
+            .FirstOrDefaultAsync(c => c.Id == contestId, ct)
+            ?? throw new NotFoundException("Không tìm thấy kỳ thi.", "CONTEST_NOT_FOUND");
+
+        var (title, description, penaltyMinutes, orderedProblems) = await ValidateRequestAsync(request, ct);
+
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
+
+        contest.Title = title;
+        contest.Description = description;
+        contest.StartAt = request.StartAt.ToUniversalTime();
+        contest.EndAt = request.EndAt.ToUniversalTime();
+        contest.PenaltyMinutes = penaltyMinutes;
+        contest.IsPublished = request.IsPublished;
+
+        await db.ContestProblems
+            .Where(cp => cp.ContestId == contestId)
+            .ExecuteDeleteAsync(ct);
+
+        var newProblems = orderedProblems.Select((p, idx) => new ContestProblem
+        {
+            ContestId = contestId,
+            ProblemId = p.ProblemId,
+            Label = IndexToLabel(idx),
+            OrderIndex = idx + 1,
+            Points = p.Points
+        });
+
+        await db.ContestProblems.AddRangeAsync(newProblems, ct);
+        await db.SaveChangesAsync(ct);
+        await tx.CommitAsync(ct);
+
+        var list = await LoadContestsAsync(publishedOnly: false, currentUserId: null, ct, contestId);
+        return list.First();
+    }
+
+    public async Task DeleteContestAsync(Guid contestId, CancellationToken ct = default)
+    {
+        var exists = await db.Contests
+            .AsNoTracking()
+            .AnyAsync(c => c.Id == contestId, ct);
+
+        if (!exists)
+        {
+            throw new NotFoundException("Không tìm thấy kỳ thi.", "CONTEST_NOT_FOUND");
+        }
+
+        var hasParticipants = await db.ContestParticipants
+            .AsNoTracking()
+            .AnyAsync(p => p.ContestId == contestId, ct);
+
+        var hasSubmissions = await db.Submissions
+            .AsNoTracking()
+            .AnyAsync(s => s.ContestId == contestId, ct);
+
+        if (hasParticipants || hasSubmissions)
+        {
+            throw new ConflictException(
+                "Không thể xóa kỳ thi đã có thí sinh tham gia hoặc bài nộp.",
+                "CONTEST_HAS_PARTICIPANTS");
+        }
+
+        // Re-check atomically inside DELETE to prevent deleting if a participant registers concurrently.
+        var deleted = await db.Contests
+            .Where(c =>
+                c.Id == contestId &&
+                !db.ContestParticipants.Any(p => p.ContestId == c.Id) &&
+                !db.Submissions.Any(s => s.ContestId == c.Id))
+            .ExecuteDeleteAsync(ct);
+
+        if (deleted == 0)
+        {
+            throw new ConflictException(
+                "Không thể xóa kỳ thi đã có thí sinh tham gia hoặc bài nộp.",
+                "CONTEST_HAS_PARTICIPANTS");
+        }
+    }
+
+    public async Task<IReadOnlyList<AdminContestParticipantDto>> GetAdminParticipantsAsync(
+        Guid contestId,
+        string? search = null,
+        CancellationToken ct = default)
+    {
+        var contest = await db.Contests
+            .AsNoTracking()
+            .Where(c => c.Id == contestId)
+            .Select(c => new
+            {
+                c.Id,
+                c.StartAt,
+                c.EndAt,
+                c.PenaltyMinutes,
+                Problems = c.Problems
+                    .Select(p => new { p.ProblemId, p.Points })
+                    .ToList()
+            })
+            .FirstOrDefaultAsync(ct);
+
+        if (contest is null)
+        {
+            throw new NotFoundException("Không tìm thấy kỳ thi.", "CONTEST_NOT_FOUND");
+        }
+
+        var participants = await db.ContestParticipants
+            .AsNoTracking()
+            .Where(p => p.ContestId == contestId)
+            .OrderBy(p => p.RegisteredAt)
+            .ToListAsync(ct);
+
+        if (participants.Count == 0)
+        {
+            return [];
+        }
+
+        var userIds = participants.Select(p => p.UserId).Distinct().ToList();
+        var userSummaries = await db.GetUserSummariesAsync(userIds, ct);
+
+        var submissions = await db.Submissions
+            .AsNoTracking()
+            .Where(s => s.ContestId == contestId && userIds.Contains(s.UserId))
+            .OrderBy(s => s.SubmittedAt)
+            .Select(s => new
+            {
+                s.UserId,
+                s.ProblemId,
+                s.Status,
+                s.SubmittedAt
+            })
+            .ToListAsync(ct);
+
+        var subsByUser = submissions
+            .GroupBy(s => s.UserId)
+            .ToDictionary(g => g.Key, g => g.ToList());
+
+        var searchTerm = search?.Trim();
+        var rows = new List<AdminContestParticipantDto>(participants.Count);
+
+        foreach (var participant in participants)
+        {
+            userSummaries.TryGetValue(participant.UserId, out var summary);
+            var fullName = summary?.FullName ?? "Học viên";
+            var email = summary?.Email ?? string.Empty;
+
+            if (!string.IsNullOrWhiteSpace(searchTerm) &&
+                !fullName.Contains(searchTerm, StringComparison.OrdinalIgnoreCase) &&
+                !email.Contains(searchTerm, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            var userSubs = subsByUser.GetValueOrDefault(participant.UserId);
+            var submissionCount = userSubs?.Count ?? 0;
+            var lastSubmittedAt = submissionCount > 0 ? userSubs![^1].SubmittedAt : (DateTimeOffset?)null;
+
+            var solvedCount = 0;
+            var totalPoints = 0;
+            var totalPenalty = 0;
+
+            if (userSubs is not null && userSubs.Count > 0)
+            {
+                foreach (var prob in contest.Problems)
+                {
+                    var pSubs = userSubs
+                        .Where(s =>
+                            s.ProblemId == prob.ProblemId &&
+                            s.SubmittedAt >= contest.StartAt &&
+                            s.SubmittedAt <= contest.EndAt)
+                        .ToList();
+
+                    var firstAc = pSubs.FirstOrDefault(s => s.Status == "Accepted");
+                    if (firstAc is null)
+                    {
+                        continue;
+                    }
+
+                    var acMinutes = Math.Max(0, (int)Math.Floor((firstAc.SubmittedAt - contest.StartAt).TotalMinutes));
+                    var wrongBeforeAc = pSubs.Count(s =>
+                        s.SubmittedAt < firstAc.SubmittedAt &&
+                        !NonPenalizedStatuses.Contains(s.Status));
+
+                    solvedCount++;
+                    totalPoints += prob.Points;
+                    totalPenalty += acMinutes + wrongBeforeAc * contest.PenaltyMinutes;
+                }
+            }
+
+            rows.Add(new AdminContestParticipantDto(
+                participant.UserId,
+                fullName,
+                email,
+                participant.RegisteredAt,
+                solvedCount,
+                contest.Problems.Count,
+                totalPoints,
+                totalPenalty,
+                submissionCount,
+                lastSubmittedAt));
+        }
+
+        return rows
+            .OrderByDescending(r => r.SolvedCount)
+            .ThenBy(r => r.TotalPenalty)
+            .ThenByDescending(r => r.SubmissionCount)
+            .ThenBy(r => r.RegisteredAt)
+            .ToList();
+    }
+
+    public async Task RemoveAdminParticipantAsync(Guid contestId, Guid userId, CancellationToken ct = default)
+    {
+        var contestExists = await db.Contests
+            .AsNoTracking()
+            .AnyAsync(c => c.Id == contestId, ct);
+
+        if (!contestExists)
+        {
+            throw new NotFoundException("Không tìm thấy kỳ thi.", "CONTEST_NOT_FOUND");
+        }
+
+        var hasSubmissions = await db.Submissions
+            .AsNoTracking()
+            .AnyAsync(s => s.ContestId == contestId && s.UserId == userId, ct);
+
+        if (hasSubmissions)
+        {
+            throw new ConflictException(
+                "Không thể gỡ thí sinh đã nộp bài trong kỳ thi này.",
+                "CONTEST_PARTICIPANT_HAS_SUBMISSIONS");
+        }
+
+        var deleted = await db.ContestParticipants
+            .Where(p =>
+                p.ContestId == contestId &&
+                p.UserId == userId &&
+                !db.Submissions.Any(s => s.ContestId == contestId && s.UserId == userId))
+            .ExecuteDeleteAsync(ct);
+
+        if (deleted == 0)
+        {
+            var stillHasSub = await db.Submissions
+                .AsNoTracking()
+                .AnyAsync(s => s.ContestId == contestId && s.UserId == userId, ct);
+
+            if (stillHasSub)
+            {
+                throw new ConflictException(
+                    "Không thể gỡ thí sinh đã nộp bài trong kỳ thi này.",
+                    "CONTEST_PARTICIPANT_HAS_SUBMISSIONS");
+            }
+
+            throw new NotFoundException("Không tìm thấy thí sinh trong kỳ thi.", "CONTEST_PARTICIPANT_NOT_FOUND");
+        }
+    }
+
+    private async Task<(
+        string Title,
+        string? Description,
+        int PenaltyMinutes,
+        List<UpsertContestProblemInput> OrderedProblems)> ValidateRequestAsync(
+        UpsertContestRequest request,
+        CancellationToken ct)
+    {
+        var title = (request.Title ?? string.Empty).Trim();
+        if (string.IsNullOrEmpty(title) || title.Length > 200)
+        {
+            throw new AppException("Tên kỳ thi không được để trống và tối đa 200 ký tự.", 400, "VALIDATION_ERROR");
+        }
+
+        var description = string.IsNullOrWhiteSpace(request.Description)
+            ? null
+            : request.Description.Trim();
+        if (description is { Length: > 2000 })
+        {
+            throw new AppException("Mô tả kỳ thi tối đa 2000 ký tự.", 400, "VALIDATION_ERROR");
+        }
+
+        if (request.EndAt <= request.StartAt)
+        {
+            throw new AppException("Thời gian kết thúc phải sau thời gian bắt đầu.", 400, "INVALID_TIME_RANGE");
+        }
+
+        var penaltyMinutes = Math.Clamp(request.PenaltyMinutes, 0, 120);
+
+        var rawProblems = request.Problems ?? [];
+        var ordered = new List<UpsertContestProblemInput>(rawProblems.Count);
+        var seen = new HashSet<Guid>();
+        foreach (var item in rawProblems)
+        {
+            if (item.ProblemId == Guid.Empty) continue;
+            if (seen.Add(item.ProblemId))
+            {
+                ordered.Add(new UpsertContestProblemInput(item.ProblemId, Math.Clamp(item.Points, 10, 1000)));
+            }
+        }
+
+        if (ordered.Count == 0)
+        {
+            throw new AppException("Mỗi kỳ thi phải có ít nhất 1 bài tập.", 400, "MIN_CONTEST_PROBLEMS");
+        }
+
+        var ids = ordered.Select(x => x.ProblemId).ToList();
+        var existingCount = await db.Problems
+            .AsNoTracking()
+            .CountAsync(p => ids.Contains(p.Id), ct);
+
+        if (existingCount != ids.Count)
+        {
+            throw new NotFoundException("Một hoặc nhiều bài tập được chọn không tồn tại.", "PROBLEM_NOT_FOUND");
+        }
+
+        return (title, description, penaltyMinutes, ordered);
+    }
+
+    private async Task<IReadOnlyList<ContestSummaryDto>> LoadContestsAsync(
+        bool publishedOnly,
+        Guid? currentUserId,
+        CancellationToken ct,
+        Guid? singleContestId = null)
+    {
+        var query = db.Contests.AsNoTracking().AsQueryable();
+
+        if (singleContestId.HasValue)
+        {
+            query = query.Where(c => c.Id == singleContestId.Value);
+        }
+        if (publishedOnly)
+        {
+            query = query.Where(c => c.IsPublished);
+        }
+
+        var now = DateTimeOffset.UtcNow;
+
+        var rows = await query
+            .OrderByDescending(c => c.StartAt)
+            .Select(c => new
+            {
+                c.Id,
+                c.Code,
+                c.Title,
+                c.Description,
+                c.StartAt,
+                c.EndAt,
+                c.PenaltyMinutes,
+                c.IsPublished,
+                c.CreatedAt,
+                c.UpdatedAt,
+                ParticipantCount = c.Participants.Count,
+                Problems = c.Problems
+                    .OrderBy(cp => cp.OrderIndex)
+                    .Select(cp => new
+                    {
+                        cp.ProblemId,
+                        cp.Label,
+                        cp.OrderIndex,
+                        cp.Points,
+                        ProblemCode = cp.Problem.Code,
+                        ProblemTitle = cp.Problem.Title,
+                        cp.Problem.Difficulty
+                    })
+                    .ToList()
+            })
+            .ToListAsync(ct);
+
+        var registeredContestIds = new HashSet<Guid>();
+        var mySubsByContestAndProblem = new Dictionary<(Guid ContestId, Guid ProblemId), (string Status, int Wrong, int? AcMinutes)>();
+
+        if (currentUserId.HasValue && rows.Count > 0)
+        {
+            var contestIds = rows.Select(r => r.Id).ToList();
+            registeredContestIds = (await db.ContestParticipants
+                .AsNoTracking()
+                .Where(p => p.UserId == currentUserId.Value && contestIds.Contains(p.ContestId))
+                .Select(p => p.ContestId)
+                .ToListAsync(ct))
+                .ToHashSet();
+
+            var startMap = rows.ToDictionary(r => r.Id, r => r.StartAt);
+            var mySubs = await db.Submissions
+                .AsNoTracking()
+                .Where(s =>
+                    s.UserId == currentUserId.Value &&
+                    s.ContestId != null &&
+                    contestIds.Contains(s.ContestId.Value))
+                .OrderBy(s => s.SubmittedAt)
+                .Select(s => new { ContestId = s.ContestId!.Value, s.ProblemId, s.Status, s.SubmittedAt })
+                .ToListAsync(ct);
+
+            foreach (var grp in mySubs.GroupBy(s => (s.ContestId, s.ProblemId)))
+            {
+                var list = grp.ToList();
+                var firstAc = list.FirstOrDefault(s => s.Status == "Accepted");
+                if (firstAc is not null)
+                {
+                    var startAt = startMap[grp.Key.ContestId];
+                    var acMinutes = Math.Max(0, (int)Math.Floor((firstAc.SubmittedAt - startAt).TotalMinutes));
+                    var wrongBeforeAc = list.Count(s =>
+                        s.SubmittedAt < firstAc.SubmittedAt &&
+                        !NonPenalizedStatuses.Contains(s.Status));
+                    mySubsByContestAndProblem[grp.Key] = ("Accepted", wrongBeforeAc, acMinutes);
+                }
+                else
+                {
+                    var wrong = list.Count(s => !NonPenalizedStatuses.Contains(s.Status));
+                    mySubsByContestAndProblem[grp.Key] = ("Attempted", wrong, null);
+                }
+            }
+        }
+
+        return rows.Select(r =>
+        {
+            var problemDtos = r.Problems.Select(p =>
+            {
+                var found = mySubsByContestAndProblem.TryGetValue((r.Id, p.ProblemId), out var stat);
+                return new ContestProblemItemDto(
+                    p.ProblemId,
+                    p.Label,
+                    p.OrderIndex,
+                    p.Points,
+                    p.ProblemCode,
+                    p.ProblemTitle,
+                    p.Difficulty,
+                    found ? stat.Status : "Untouched",
+                    found ? stat.Wrong : 0,
+                    found ? stat.AcMinutes : null);
+            }).ToList();
+
+            return new ContestSummaryDto(
+                r.Id,
+                r.Code,
+                r.Title,
+                r.Description,
+                r.StartAt,
+                r.EndAt,
+                r.PenaltyMinutes,
+                r.IsPublished,
+                ComputeStatus(r.StartAt, r.EndAt, now),
+                problemDtos.Count,
+                r.ParticipantCount,
+                registeredContestIds.Contains(r.Id),
+                r.CreatedAt,
+                r.UpdatedAt,
+                problemDtos);
+        }).ToList();
+    }
+
+    private async Task<string> GenerateContestCodeAsync(CancellationToken ct)
+    {
+        var existingCodes = await db.Contests
+            .AsNoTracking()
+            .Where(c => c.Code.StartsWith("CT-"))
+            .Select(c => c.Code)
+            .ToListAsync(ct);
+
+        var maxNum = 0;
+        foreach (var code in existingCodes)
+        {
+            if (code.Length > 3 && int.TryParse(code[3..], out var num) && num > maxNum)
+            {
+                maxNum = num;
+            }
+        }
+
+        return $"CT-{maxNum + 1:D3}";
+    }
+
+    private static string ComputeStatus(DateTimeOffset startAt, DateTimeOffset endAt, DateTimeOffset now)
+    {
+        if (now < startAt) return "Upcoming";
+        if (now <= endAt) return "Running";
+        return "Ended";
+    }
+
+    private static string IndexToLabel(int index)
+    {
+        if (index < 26)
+        {
+            return ((char)('A' + index)).ToString();
+        }
+        return $"P{index + 1}";
+    }
+}

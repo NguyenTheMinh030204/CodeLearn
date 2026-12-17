@@ -3,6 +3,7 @@ using CodeLearn.Analytics.Data;
 using CodeLearn.Analytics.DTOs.Admin;
 using CodeLearn.Analytics.DTOs.Client;
 using CodeLearn.Analytics.Entities;
+using CodeLearn.Api.Modules.Notifications.Entities;
 using CodeLearn.Identity.Data;
 using CodeLearn.Identity.Entities;
 using CodeLearn.Judge.Data;
@@ -34,6 +35,8 @@ public sealed class CodeLearnDbContext(DbContextOptions<CodeLearnDbContext> opti
     public DbSet<LessonProgress> LessonProgresses => Set<LessonProgress>();
     public DbSet<CourseReview> CourseReviews => Set<CourseReview>();
     public DbSet<FaqItem> FaqItems => Set<FaqItem>();
+    public DbSet<Roadmap> Roadmaps => Set<Roadmap>();
+    public DbSet<RoadmapCourse> RoadmapCourses => Set<RoadmapCourse>();
 
     // Module Judge
     public DbSet<ProgrammingLanguage> ProgrammingLanguages => Set<ProgrammingLanguage>();
@@ -45,6 +48,9 @@ public sealed class CodeLearnDbContext(DbContextOptions<CodeLearnDbContext> opti
     public DbSet<SubmissionTestResult> SubmissionTestResults => Set<SubmissionTestResult>();
     public DbSet<UserSolvedProblem> UserSolvedProblems => Set<UserSolvedProblem>();
     public DbSet<ProblemAttempt> ProblemAttempts => Set<ProblemAttempt>();
+    public DbSet<Contest> Contests => Set<Contest>();
+    public DbSet<ContestProblem> ContestProblems => Set<ContestProblem>();
+    public DbSet<ContestParticipant> ContestParticipants => Set<ContestParticipant>();
 
     // Module AI
     public DbSet<LessonEmbedding> LessonEmbeddings => Set<LessonEmbedding>();
@@ -56,6 +62,9 @@ public sealed class CodeLearnDbContext(DbContextOptions<CodeLearnDbContext> opti
     public DbSet<Badge> Badges => Set<Badge>();
     public DbSet<UserBadge> UserBadges => Set<UserBadge>();
     public DbSet<AuditLog> AuditLogs => Set<AuditLog>();
+
+    // Module Notifications
+    public DbSet<Notification> Notifications => Set<Notification>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -69,6 +78,7 @@ public sealed class CodeLearnDbContext(DbContextOptions<CodeLearnDbContext> opti
         modelBuilder.ApplyConfigurationsFromAssembly(typeof(ProgrammingLanguage).Assembly);
         modelBuilder.ApplyConfigurationsFromAssembly(typeof(LessonEmbedding).Assembly);
         modelBuilder.ApplyConfigurationsFromAssembly(typeof(Badge).Assembly);
+        modelBuilder.ApplyConfigurationsFromAssembly(typeof(CodeLearnDbContext).Assembly);
 
         ConfigureCrossModuleRelationships(modelBuilder);
     }
@@ -77,6 +87,12 @@ public sealed class CodeLearnDbContext(DbContextOptions<CodeLearnDbContext> opti
     private static void ConfigureCrossModuleRelationships(ModelBuilder modelBuilder)
     {
         modelBuilder.Entity<Course>()
+            .HasOne<User>()
+            .WithMany()
+            .HasForeignKey(x => x.CreatedBy)
+            .OnDelete(DeleteBehavior.SetNull);
+
+        modelBuilder.Entity<Roadmap>()
             .HasOne<User>()
             .WithMany()
             .HasForeignKey(x => x.CreatedBy)
@@ -137,6 +153,27 @@ public sealed class CodeLearnDbContext(DbContextOptions<CodeLearnDbContext> opti
             .OnDelete(DeleteBehavior.SetNull);
 
         modelBuilder.Entity<Submission>()
+            .HasOne<User>()
+            .WithMany()
+            .HasForeignKey(x => x.UserId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        modelBuilder.Entity<Submission>()
+            .HasOne<Contest>()
+            .WithMany()
+            .HasForeignKey(x => x.ContestId)
+            .OnDelete(DeleteBehavior.SetNull);
+
+        modelBuilder.Entity<Submission>()
+            .HasIndex(x => x.ContestId);
+
+        modelBuilder.Entity<Contest>()
+            .HasOne<User>()
+            .WithMany()
+            .HasForeignKey(x => x.CreatedBy)
+            .OnDelete(DeleteBehavior.SetNull);
+
+        modelBuilder.Entity<ContestParticipant>()
             .HasOne<User>()
             .WithMany()
             .HasForeignKey(x => x.UserId)
@@ -203,6 +240,12 @@ public sealed class CodeLearnDbContext(DbContextOptions<CodeLearnDbContext> opti
             .OnDelete(DeleteBehavior.Cascade);
 
         modelBuilder.Entity<UserBadge>()
+            .HasOne<User>()
+            .WithMany()
+            .HasForeignKey(x => x.UserId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        modelBuilder.Entity<Notification>()
             .HasOne<User>()
             .WithMany()
             .HasForeignKey(x => x.UserId)
@@ -412,6 +455,14 @@ public sealed class CodeLearnDbContext(DbContextOptions<CodeLearnDbContext> opti
         }
 
         return unlocked;
+    }
+
+    public async Task<IReadOnlyList<(Guid BadgeId, string Code, string Name)>> EvaluateAndUnlockBadgesForLearningAsync(
+        Guid userId,
+        CancellationToken ct = default)
+    {
+        var unlocked = await EvaluateAndUnlockBadgesAsync(userId, ct);
+        return unlocked.Select(b => (b.Id, b.Code, b.Name)).ToList();
     }
 
     public async Task MarkPracticeLessonsCompletedAsync(

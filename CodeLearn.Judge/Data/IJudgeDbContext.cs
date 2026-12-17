@@ -16,6 +16,9 @@ public interface IJudgeDbContext
     DbSet<SubmissionTestResult> SubmissionTestResults { get; }
     DbSet<UserSolvedProblem> UserSolvedProblems { get; }
     DbSet<ProblemAttempt> ProblemAttempts { get; }
+    DbSet<Contest> Contests { get; }
+    DbSet<ContestProblem> ContestProblems { get; }
+    DbSet<ContestParticipant> ContestParticipants { get; }
     DatabaseFacade Database { get; }
 
     Task<bool> CategoryExistsAsync(Guid categoryId, CancellationToken ct = default);
