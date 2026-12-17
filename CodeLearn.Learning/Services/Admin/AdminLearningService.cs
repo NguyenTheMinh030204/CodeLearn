@@ -5,6 +5,7 @@ using CodeLearn.Learning.DTOs.Admin;
 using CodeLearn.Learning.DTOs.Client;
 using CodeLearn.Learning.Entities;
 using CodeLearn.Shared.Exceptions;
+using CodeLearn.Shared.Notifications;
 using CodeLearn.Shared.Storage;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
@@ -16,7 +17,8 @@ public sealed class AdminLearningService(
     ILearningDbContext db,
     IConfiguration configuration,
     IStorageService storageService,
-    HttpClient httpClient) : IAdminLearningService
+    HttpClient httpClient,
+    INotificationDispatcher notificationDispatcher) : IAdminLearningService
 {
     private const int EmbeddingDimensions = 768;
     private const int MaxChunkChars = 1000;
@@ -171,21 +173,14 @@ public sealed class AdminLearningService(
             coursesQuery = coursesQuery.Where(c => c.DeletedAt == null);
         }
 
-        if (!string.IsNullOrWhiteSpace(query.Search))
-        {
-            var pattern = $"%{query.Search.Trim()}%";
-            coursesQuery = coursesQuery.Where(c =>
-                EF.Functions.ILike(c.Title, pattern) ||
-                EF.Functions.ILike(c.Code, pattern) ||
-                EF.Functions.ILike(c.Slug, pattern));
-        }
+        var parsedSearch = CourseSearchHelper.Parse(query.Search);
 
         if (query.CategoryId.HasValue)
         {
             coursesQuery = coursesQuery.Where(c => c.CategoryId == query.CategoryId.Value);
         }
 
-        return await coursesQuery
+        var rows = await coursesQuery
             .OrderByDescending(c => c.CreatedAt)
             .Select(c => new AdminCourseDto(
                 c.Id,
@@ -205,6 +200,29 @@ public sealed class AdminLearningService(
                 c.UpdatedAt,
                 c.DeletedAt))
             .ToListAsync(ct);
+
+        if (parsedSearch is null)
+        {
+            return rows;
+        }
+
+        return rows
+            .Select(c => (
+                Course: c,
+                Matched: CourseSearchHelper.TryComputeRelevanceRank(
+                    parsedSearch,
+                    c.Code,
+                    c.Title,
+                    c.Slug,
+                    c.CategoryName,
+                    c.Description,
+                    out var rank),
+                Rank: rank))
+            .Where(x => x.Matched)
+            .OrderBy(x => x.Rank)
+            .ThenByDescending(x => x.Course.CreatedAt)
+            .Select(x => x.Course)
+            .ToList();
     }
 
     public async Task<AdminCourseDto> CreateCourseAsync(
@@ -726,6 +744,16 @@ public sealed class AdminLearningService(
             await tx.CommitAsync(ct);
         }
 
+        if (lesson.IsPublished)
+        {
+            await NotifyEnrolledLearnersNewLessonAsync(
+                chapterInfo.CourseId,
+                chapterInfo.CourseTitle,
+                lesson.Id,
+                lesson.Title,
+                ct);
+        }
+
         return new AdminLessonDto(
             lesson.Id,
             lesson.ChapterId,
@@ -855,11 +883,25 @@ public sealed class AdminLearningService(
 
     public async Task<AdminLessonDto> UpdateLessonPublishAsync(Guid lessonId, bool isPublished, CancellationToken ct = default)
     {
-        var lesson = await db.Lessons.FirstOrDefaultAsync(l => l.Id == lessonId && l.Chapter.Course.DeletedAt == null, ct)
+        var lesson = await db.Lessons
+            .Include(l => l.Chapter)
+                .ThenInclude(ch => ch.Course)
+            .FirstOrDefaultAsync(l => l.Id == lessonId && l.Chapter.Course.DeletedAt == null, ct)
             ?? throw new NotFoundException("Không tìm thấy bài học.", "LESSON_NOT_FOUND");
 
+        var wasPublished = lesson.IsPublished;
         lesson.IsPublished = isPublished;
         await db.SaveChangesAsync(ct);
+
+        if (!wasPublished && isPublished && lesson.Chapter.Course.IsPublished)
+        {
+            await NotifyEnrolledLearnersNewLessonAsync(
+                lesson.Chapter.CourseId,
+                lesson.Chapter.Course.Title,
+                lesson.Id,
+                lesson.Title,
+                ct);
+        }
 
         return await db.Lessons
             .AsNoTracking()
@@ -1510,6 +1552,16 @@ public sealed class AdminLearningService(
 
         await db.SaveChangesAsync(ct);
 
+        if (trimmed is not null)
+        {
+            await notificationDispatcher.DispatchAsync(new NotificationMessage(
+                review.UserId,
+                NotificationCategories.Learning,
+                $"Phản hồi đánh giá khóa học: {review.Course.Title}",
+                $"Quản trị viên đã phản hồi đánh giá của bạn: \"{TruncatePreview(trimmed, 140)}\"",
+                $"/app/courses/{review.CourseId}"), ct);
+        }
+
         var userMap = await db.GetEnrolledLearnerSummariesAsync([review.UserId], ct);
         var user = userMap.GetValueOrDefault(review.UserId);
 
@@ -1644,4 +1696,44 @@ public sealed class AdminLearningService(
 
         return (question, answer, category);
     }
+
+    private async Task NotifyEnrolledLearnersNewLessonAsync(
+        Guid courseId,
+        string courseTitle,
+        Guid lessonId,
+        string lessonTitle,
+        CancellationToken ct)
+    {
+        var coursePublished = await db.Courses
+            .AsNoTracking()
+            .AnyAsync(c => c.Id == courseId && c.IsPublished && c.DeletedAt == null, ct);
+
+        if (!coursePublished)
+        {
+            return;
+        }
+
+        var learnerIds = await db.Enrollments
+            .AsNoTracking()
+            .Where(e => e.CourseId == courseId)
+            .Select(e => e.UserId)
+            .ToListAsync(ct);
+
+        if (learnerIds.Count == 0)
+        {
+            return;
+        }
+
+        var messages = learnerIds.Select(uid => new NotificationMessage(
+            uid,
+            NotificationCategories.Learning,
+            $"Khóa học {courseTitle} có bài học mới",
+            $"Bài học \"{lessonTitle}\" vừa được xuất bản. Vào học ngay để cập nhật kiến thức mới nhất.",
+            $"/app/lessons/{lessonId}"));
+
+        await notificationDispatcher.DispatchManyAsync(messages, ct);
+    }
+
+    private static string TruncatePreview(string value, int maxLength)
+        => value.Length <= maxLength ? value : $"{value[..(maxLength - 3)]}...";
 }

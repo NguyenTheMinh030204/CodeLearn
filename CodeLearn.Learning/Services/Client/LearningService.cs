@@ -8,6 +8,7 @@ using CodeLearn.Learning.Services.Admin;
 using CodeLearn.Shared.Caching;
 using CodeLearn.Shared.Exceptions;
 using CodeLearn.Shared.Models;
+using CodeLearn.Shared.Notifications;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
@@ -19,7 +20,8 @@ public sealed partial class LearningService(
     ILearningDbContext db,
     IRedisCacheService cache,
     IConfiguration configuration,
-    ILogger<LearningService> logger) : ILearningService
+    ILogger<LearningService> logger,
+    INotificationDispatcher notificationDispatcher) : ILearningService
 {
     private const int MaxHeartbeatCreditSeconds = 20;
     private static readonly TimeSpan StudySessionTtl = TimeSpan.FromDays(7);
@@ -48,18 +50,11 @@ public sealed partial class LearningService(
     {
         LearningInputValidator.ValidatePagination(query.Page, query.PageSize, maxPageSize: 100);
         var normalizedLevel = LearningInputValidator.ValidateOptionalCourseLevel(query.Level);
+        var parsedSearch = CourseSearchHelper.Parse(query.Search);
 
         var coursesQuery = db.Courses
             .AsNoTracking()
             .Where(c => c.DeletedAt == null && c.IsPublished);
-
-        if (!string.IsNullOrWhiteSpace(query.Search))
-        {
-            var pattern = $"%{query.Search.Trim()}%";
-            coursesQuery = coursesQuery.Where(c =>
-                EF.Functions.ILike(c.Title, pattern) ||
-                EF.Functions.ILike(c.Code, pattern));
-        }
 
         if (query.CategoryId.HasValue)
         {
@@ -83,12 +78,73 @@ public sealed partial class LearningService(
             coursesQuery = coursesQuery.Where(c => db.Enrollments.Any(e => e.UserId == uid && e.CourseId == c.Id));
         }
 
-        var total = await coursesQuery.CountAsync(ct);
+        int total;
+        List<Guid>? rankedPageIds = null;
 
-        var pageRows = await coursesQuery
-            .OrderByDescending(c => c.CreatedAt)
-            .Skip((query.Page - 1) * query.PageSize)
-            .Take(query.PageSize)
+        if (parsedSearch is not null)
+        {
+            // Project only lightweight searchable fields to run accent-insensitive multi-token ranking without DB extensions.
+            var candidates = await coursesQuery
+                .Select(c => new
+                {
+                    c.Id,
+                    c.Code,
+                    c.Title,
+                    c.Slug,
+                    CategoryName = c.Category.Name,
+                    c.Description,
+                    c.CreatedAt
+                })
+                .ToListAsync(ct);
+
+            var matched = new List<(Guid Id, int Rank, DateTimeOffset CreatedAt)>(candidates.Count);
+            foreach (var candidate in candidates)
+            {
+                if (CourseSearchHelper.TryComputeRelevanceRank(
+                    parsedSearch,
+                    candidate.Code,
+                    candidate.Title,
+                    candidate.Slug,
+                    candidate.CategoryName,
+                    candidate.Description,
+                    out var rank))
+                {
+                    matched.Add((candidate.Id, rank, candidate.CreatedAt));
+                }
+            }
+
+            total = matched.Count;
+            if (total == 0)
+            {
+                return PaginatedResult<CourseListItemDto>.Create([], 0, query.Page, query.PageSize);
+            }
+
+            rankedPageIds = matched
+                .OrderBy(x => x.Rank)
+                .ThenByDescending(x => x.CreatedAt)
+                .Skip((query.Page - 1) * query.PageSize)
+                .Take(query.PageSize)
+                .Select(x => x.Id)
+                .ToList();
+
+            if (rankedPageIds.Count == 0)
+            {
+                return PaginatedResult<CourseListItemDto>.Create([], total, query.Page, query.PageSize);
+            }
+        }
+        else
+        {
+            total = await coursesQuery.CountAsync(ct);
+        }
+
+        var pageSourceQuery = rankedPageIds is not null
+            ? db.Courses.AsNoTracking().Where(c => rankedPageIds.Contains(c.Id))
+            : coursesQuery
+                .OrderByDescending(c => c.CreatedAt)
+                .Skip((query.Page - 1) * query.PageSize)
+                .Take(query.PageSize);
+
+        var pageRows = await pageSourceQuery
             .Select(c => new
             {
                 c.Id,
@@ -117,6 +173,14 @@ public sealed partial class LearningService(
                 c.UpdatedAt
             })
             .ToListAsync(ct);
+
+        if (rankedPageIds is not null)
+        {
+            var orderMap = rankedPageIds
+                .Select((id, index) => (id, index))
+                .ToDictionary(x => x.id, x => x.index);
+            pageRows = pageRows.OrderBy(r => orderMap[r.Id]).ToList();
+        }
 
         var enrolledSet = new HashSet<Guid>();
         var completedCountByCourse = new Dictionary<Guid, int>();
@@ -474,11 +538,13 @@ public sealed partial class LearningService(
 
     public async Task<EnrollmentDto> EnrollCourseAsync(Guid userId, Guid courseId, CancellationToken ct = default)
     {
-        var courseExists = await db.Courses
+        var courseInfo = await db.Courses
             .AsNoTracking()
-            .AnyAsync(c => c.Id == courseId && c.DeletedAt == null && c.IsPublished, ct);
+            .Where(c => c.Id == courseId && c.DeletedAt == null && c.IsPublished)
+            .Select(c => new { c.Id, c.Title })
+            .FirstOrDefaultAsync(ct);
 
-        if (!courseExists)
+        if (courseInfo is null)
         {
             throw new NotFoundException("Không tìm thấy khóa học.", "COURSE_NOT_FOUND");
         }
@@ -510,6 +576,13 @@ public sealed partial class LearningService(
             // Handles concurrent enrollment requests hitting the composite PK (user_id, course_id).
             throw new ConflictException("Bạn đã đăng ký khóa học này rồi.", "ALREADY_ENROLLED");
         }
+
+        await notificationDispatcher.DispatchAsync(new NotificationMessage(
+            userId,
+            NotificationCategories.Learning,
+            $"Đăng ký khóa học thành công: {courseInfo.Title}",
+            "Bạn đã ghi danh vào khóa học. Hãy bắt đầu bài học đầu tiên để tích lũy kiến thức ngay nhé.",
+            $"/app/courses/{courseInfo.Id}"), ct);
 
         return new EnrollmentDto(
             enrollment.UserId,
@@ -793,6 +866,7 @@ public sealed partial class LearningService(
                 l.IsPublished,
                 l.DurationMinutes,
                 CourseId = l.Chapter.CourseId,
+                CourseTitle = l.Chapter.Course.Title,
                 CourseIsPublished = l.Chapter.Course.IsPublished
             })
             .FirstOrDefaultAsync(ct);
@@ -922,11 +996,16 @@ public sealed partial class LearningService(
         var totalCompleted = otherCompletedCount + (currentCountsAsCompleted ? 1 : 0);
         var progressPercent = CalculateProgressPercent(totalCompleted, publishedLessonIds.Count);
 
+        var courseJustCompleted = false;
         if (enrollment is not null)
         {
             if (publishedLessonIds.Count > 0 && totalCompleted >= publishedLessonIds.Count)
             {
-                enrollment.CompletedAt ??= now;
+                if (enrollment.CompletedAt is null)
+                {
+                    enrollment.CompletedAt = now;
+                    courseJustCompleted = true;
+                }
             }
             else
             {
@@ -939,6 +1018,33 @@ public sealed partial class LearningService(
         if (request.IsCompleted)
         {
             await cache.DeleteAsync(GetStudySessionKey(userId, lessonId));
+
+            var notifications = new List<NotificationMessage>();
+            if (courseJustCompleted)
+            {
+                notifications.Add(new NotificationMessage(
+                    userId,
+                    NotificationCategories.Learning,
+                    $"Hoàn thành khóa học: {lessonInfo.CourseTitle}",
+                    "Chúc mừng bạn đã hoàn thành 100% bài học trong khóa học này!",
+                    $"/app/courses/{lessonInfo.CourseId}"));
+            }
+
+            var unlockedBadges = await db.EvaluateAndUnlockBadgesForLearningAsync(userId, ct);
+            foreach (var badge in unlockedBadges)
+            {
+                notifications.Add(new NotificationMessage(
+                    userId,
+                    NotificationCategories.Achievement,
+                    $"Mở khóa huy hiệu: {badge.Name}",
+                    $"Chúc mừng bạn đã đạt được huy hiệu \"{badge.Name}\" ({badge.Code}). Xem chi tiết tại trang Thành tích.",
+                    "/app/achievements"));
+            }
+
+            if (notifications.Count > 0)
+            {
+                await notificationDispatcher.DispatchManyAsync(notifications, ct);
+            }
         }
 
         return new LessonProgressDto(
