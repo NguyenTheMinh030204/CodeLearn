@@ -1,5 +1,6 @@
 using System.Security.Claims;
 using CodeLearn.Judge.DTOs.Client;
+using CodeLearn.Judge.Services;
 using CodeLearn.Judge.Services.Client;
 using CodeLearn.Shared.Exceptions;
 using CodeLearn.Shared.Models;
@@ -14,6 +15,10 @@ public static class JudgeEndpoints
             Results.Ok(await judgeService.GetActiveLanguagesAsync(ct)))
             .WithTags("Client - Judge")
             .Produces<IReadOnlyList<ProgrammingLanguageDto>>(StatusCodes.Status200OK);
+
+        app.MapGet("/api/v1/problem-types", () => Results.Ok(ProblemTypeCatalog.All))
+            .WithTags("Client - Judge")
+            .Produces<IReadOnlyList<ProblemTypeMetaDto>>(StatusCodes.Status200OK);
 
         var problems = app.MapGroup("/api/v1/problems")
             .WithTags("Client - Judge");

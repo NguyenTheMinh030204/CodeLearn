@@ -18,7 +18,12 @@ public sealed record Judge0ExecutionResult(
     int ExecutionTimeMs,
     int MemoryUsedKb);
 
+public sealed record Judge0LanguageItem(
+    int Id,
+    string Name);
+
 public interface IJudge0Client
 {
     Task<Judge0ExecutionResult> ExecuteAsync(Judge0ExecutionRequest request, CancellationToken ct = default);
+    Task<IReadOnlyList<Judge0LanguageItem>> GetLanguagesAsync(CancellationToken ct = default);
 }

@@ -13,17 +13,9 @@ public static partial class JudgeInputValidator
         "Hard"
     };
 
-    public static readonly HashSet<string> AllowedProblemTypes = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "Algorithm",
-        "DatabaseSQL",
-        "ShellScript",
-        "FrontendLogic",
-        "FrontendUI",
-        "OOP",
-        "DebugFix",
-        "ApiBackend"
-    };
+    public static readonly HashSet<string> AllowedProblemTypes = new(
+        ProblemTypeCatalog.All.Select(t => t.Code),
+        StringComparer.OrdinalIgnoreCase);
 
     public static string NormalizeDifficulty(string? difficulty)
     {

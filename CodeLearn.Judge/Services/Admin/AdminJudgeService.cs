@@ -2,13 +2,14 @@ using CodeLearn.Judge.Data;
 using CodeLearn.Judge.DTOs.Admin;
 using CodeLearn.Judge.DTOs.Client;
 using CodeLearn.Judge.Entities;
+using CodeLearn.Judge.Services.Judge;
 using CodeLearn.Shared.Exceptions;
 using CodeLearn.Shared.Models;
 using Microsoft.EntityFrameworkCore;
 
 namespace CodeLearn.Judge.Services.Admin;
 
-public sealed class AdminJudgeService(IJudgeDbContext db) : IAdminJudgeService
+public sealed class AdminJudgeService(IJudgeDbContext db, IJudge0Client judge0Client) : IAdminJudgeService
 {
     public async Task<IReadOnlyList<AdminProblemDto>> GetProblemsAsync(
         string? search = null,
@@ -357,6 +358,97 @@ public sealed class AdminJudgeService(IJudgeDbContext db) : IAdminJudgeService
                 l.DefaultTemplate,
                 l.IsActive))
             .ToListAsync(ct);
+    }
+
+    public async Task<IReadOnlyList<Judge0CatalogLanguageDto>> GetJudge0LanguageCatalogAsync(CancellationToken ct = default)
+    {
+        var liveLanguages = await judge0Client.GetLanguagesAsync(ct);
+        return liveLanguages
+            .Select(MapJudge0CatalogLanguage)
+            .ToList();
+    }
+
+    private static Judge0CatalogLanguageDto MapJudge0CatalogLanguage(Judge0LanguageItem item)
+    {
+        var lower = item.Name.ToLowerInvariant();
+
+        var (code, monaco, template) = lower switch
+        {
+            var n when n.StartsWith("python") => (
+                "python",
+                "python",
+                "import sys\n\ndef solve():\n    # Viết mã giải của bạn tại đây\n    pass\n\nif __name__ == \"__main__\":\n    solve()\n"),
+            var n when n.StartsWith("javascript") => (
+                "javascript",
+                "javascript",
+                "const fs = require('fs');\nconst input = fs.readFileSync(0, 'utf8').trim();\n\n// Viết mã giải của bạn tại đây\n"),
+            var n when n.StartsWith("typescript") => (
+                "typescript",
+                "typescript",
+                "declare const require: (id: string) => { readFileSync: (fd: number, enc: string) => string };\nconst fs = require('fs');\nconst input: string = fs.readFileSync(0, 'utf8').trim();\n\n// Viết mã giải của bạn tại đây\n"),
+            var n when n.StartsWith("java ") || n == "java" || n.StartsWith("java (") => (
+                "java",
+                "java",
+                "import java.util.*;\n\npublic class Main {\n    public static void main(String[] args) {\n        Scanner sc = new Scanner(System.in);\n        // Viết mã giải của bạn tại đây\n    }\n}\n"),
+            var n when n.StartsWith("c#") => (
+                "csharp",
+                "csharp",
+                "using System;\n\npublic class Program {\n    public static void Main() {\n        // Viết mã giải của bạn tại đây\n    }\n}\n"),
+            var n when n.StartsWith("c++") => (
+                "cpp",
+                "cpp",
+                "#include <bits/stdc++.h>\nusing namespace std;\n\nint main() {\n    ios::sync_with_stdio(false);\n    cin.tie(nullptr);\n    // Viết mã giải của bạn tại đây\n    return 0;\n}\n"),
+            var n when n.StartsWith("c (") || n == "c" => (
+                "c",
+                "c",
+                "#include <stdio.h>\n\nint main(void) {\n    // Viết mã giải của bạn tại đây\n    return 0;\n}\n"),
+            var n when n.StartsWith("go ") || n.StartsWith("go (") || n == "go" => (
+                "go",
+                "go",
+                "package main\n\nimport \"fmt\"\n\nfunc main() {\n    // Viết mã giải của bạn tại đây\n    _ = fmt.Sprint\n}\n"),
+            var n when n.StartsWith("rust") => (
+                "rust",
+                "rust",
+                "use std::io::{self, Read};\n\nfn main() {\n    let mut input = String::new();\n    let _ = io::stdin().read_to_string(&mut input);\n    // Viết mã giải của bạn tại đây\n}\n"),
+            var n when n.StartsWith("kotlin") => (
+                "kotlin",
+                "kotlin",
+                "fun main() {\n    // Viết mã giải của bạn tại đây\n}\n"),
+            var n when n.StartsWith("php") => (
+                "php",
+                "php",
+                "<?php\n// Viết mã giải của bạn tại đây\n"),
+            var n when n.StartsWith("swift") => (
+                "swift",
+                "swift",
+                "import Foundation\n\n// Viết mã giải của bạn tại đây\n"),
+            var n when n.StartsWith("sql") => (
+                "sql_sqlite",
+                "sql",
+                "-- Viết câu truy vấn SQL của bạn tại đây\nSELECT * FROM users;\n"),
+            var n when n.StartsWith("bash") => (
+                "bash",
+                "shell",
+                "#!/bin/bash\n# Viết lệnh xử lý tại đây\n"),
+            var n when n.StartsWith("ruby") => (
+                "ruby",
+                "ruby",
+                "# Viết mã giải của bạn tại đây\nputs \"Hello, CodeLearn!\"\n"),
+            var n when n.StartsWith("dart") => (
+                "dart",
+                "dart",
+                "void main() {\n  // Viết mã giải của bạn tại đây\n}\n"),
+            var n when n.StartsWith("scala") => (
+                "scala",
+                "scala",
+                "object Main extends App {\n  // Viết mã giải của bạn tại đây\n}\n"),
+            _ => (
+                $"lang_{item.Id}",
+                "plaintext",
+                "// Viết mã giải của bạn tại đây\n")
+        };
+
+        return new Judge0CatalogLanguageDto(item.Id, item.Name, code, monaco, template);
     }
 
     public async Task<ProgrammingLanguageDto> CreateLanguageAsync(

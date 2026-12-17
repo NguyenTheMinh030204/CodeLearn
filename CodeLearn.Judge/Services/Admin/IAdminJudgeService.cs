@@ -19,6 +19,7 @@ public interface IAdminJudgeService
 
     // Ngôn ngữ lập trình
     Task<IReadOnlyList<ProgrammingLanguageDto>> GetLanguagesAsync(CancellationToken ct = default);
+    Task<IReadOnlyList<Judge0CatalogLanguageDto>> GetJudge0LanguageCatalogAsync(CancellationToken ct = default);
     Task<ProgrammingLanguageDto> CreateLanguageAsync(UpsertLanguageRequest req, CancellationToken ct = default);
     Task<ProgrammingLanguageDto> UpdateLanguageAsync(Guid languageId, UpsertLanguageRequest req, CancellationToken ct = default);
     Task<ProgrammingLanguageDto> UpdateLanguageActiveAsync(Guid languageId, bool isActive, CancellationToken ct = default);

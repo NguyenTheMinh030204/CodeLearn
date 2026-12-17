@@ -76,6 +76,13 @@ public sealed record UpsertLanguageRequest(
 
 public sealed record UpdateLanguageActiveRequest(bool IsActive);
 
+public sealed record Judge0CatalogLanguageDto(
+    int Judge0LanguageId,
+    string Name,
+    string SuggestedCode,
+    string SuggestedMonacoLanguage,
+    string SuggestedDefaultTemplate);
+
 public sealed record AdminTestCaseDto(
     Guid Id,
     Guid ProblemId,

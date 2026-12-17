@@ -113,6 +113,46 @@ public sealed class Judge0Client(
             memoryKb);
     }
 
+    public async Task<IReadOnlyList<Judge0LanguageItem>> GetLanguagesAsync(CancellationToken ct = default)
+    {
+        var baseUrl = _options.BaseUrl.TrimEnd('/');
+        using var httpRequest = new HttpRequestMessage(HttpMethod.Get, $"{baseUrl}/languages");
+        ApplyAuthHeader(httpRequest);
+
+        HttpResponseMessage response;
+        try
+        {
+            response = await httpClient.SendAsync(httpRequest, ct);
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
+        {
+            logger.LogWarning(ex, "Không thể kết nối tới Judge0 tại {BaseUrl} để lấy danh sách ngôn ngữ.", baseUrl);
+            throw new AppException(
+                "Máy chủ chấm bài Judge0 hiện không phản hồi. Vui lòng thử lại sau.",
+                503,
+                "JUDGE_SERVICE_UNAVAILABLE");
+        }
+
+        if (!response.IsSuccessStatusCode)
+        {
+            var body = await response.Content.ReadAsStringAsync(ct);
+            logger.LogWarning("Judge0 GET /languages trả về HTTP {StatusCode}: {Body}", (int)response.StatusCode, body);
+            throw new AppException(
+                "Không thể tải danh sách ngôn ngữ từ máy chủ Judge0.",
+                502,
+                "JUDGE_GATEWAY_ERROR");
+        }
+
+        var items = await response.Content.ReadFromJsonAsync<List<Judge0LanguagePayload>>(cancellationToken: ct)
+            ?? [];
+
+        return items
+            .Where(x => x.Id > 0 && !string.IsNullOrWhiteSpace(x.Name))
+            .OrderBy(x => x.Name, StringComparer.OrdinalIgnoreCase)
+            .Select(x => new Judge0LanguageItem(x.Id, x.Name!.Trim()))
+            .ToList();
+    }
+
     private void ApplyAuthHeader(HttpRequestMessage request)
     {
         if (!string.IsNullOrWhiteSpace(_options.AuthToken))
@@ -204,4 +244,8 @@ public sealed class Judge0Client(
     private sealed record Judge0StatusPayload(
         [property: JsonPropertyName("id")] int Id,
         [property: JsonPropertyName("description")] string? Description);
+
+    private sealed record Judge0LanguagePayload(
+        [property: JsonPropertyName("id")] int Id,
+        [property: JsonPropertyName("name")] string? Name);
 }

@@ -79,6 +79,12 @@ public static class AdminJudgeEndpoints
             Results.Ok(await service.GetLanguagesAsync(ct)))
             .Produces<IReadOnlyList<ProgrammingLanguageDto>>(StatusCodes.Status200OK);
 
+        languages.MapGet("/judge0-catalog", async (IAdminJudgeService service, CancellationToken ct) =>
+            Results.Ok(await service.GetJudge0LanguageCatalogAsync(ct)))
+            .Produces<IReadOnlyList<Judge0CatalogLanguageDto>>(StatusCodes.Status200OK)
+            .ProducesProblem(StatusCodes.Status502BadGateway)
+            .ProducesProblem(StatusCodes.Status503ServiceUnavailable);
+
         languages.MapPost("/", async (
             UpsertLanguageRequest req,
             IAdminJudgeService service,
