@@ -36,6 +36,24 @@ public static class AnalyticsEndpoints
             .Produces<PublicLearnerProfileDto>(StatusCodes.Status200OK)
             .ProducesProblem(StatusCodes.Status404NotFound);
 
+        group.MapGet("/activity-heatmap", async (
+            int? days,
+            ClaimsPrincipal user,
+            IAnalyticsService service,
+            CancellationToken ct) =>
+            Results.Ok(await service.GetMyActivityHeatmapAsync(GetRequiredUserId(user), days ?? 365, ct)))
+            .RequireAuthorization()
+            .Produces<ActivityHeatmapDto>(StatusCodes.Status200OK);
+
+        group.MapGet("/learners/{userId:guid}/activity-heatmap", async (
+            Guid userId,
+            int? days,
+            IAnalyticsService service,
+            CancellationToken ct) =>
+            Results.Ok(await service.GetPublicActivityHeatmapAsync(userId, days ?? 365, ct)))
+            .Produces<ActivityHeatmapDto>(StatusCodes.Status200OK)
+            .ProducesProblem(StatusCodes.Status404NotFound);
+
         group.MapGet("/achievements", async (
             ClaimsPrincipal user,
             IAnalyticsService service,

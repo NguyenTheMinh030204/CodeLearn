@@ -15,6 +15,11 @@ public interface IAnalyticsDbContext
         DateTimeOffset? sinceUtc,
         CancellationToken ct = default);
     Task<PublicLearnerProfileDto?> GetPublicLearnerProfileAsync(Guid userId, CancellationToken ct = default);
+    Task<ActivityHeatmapDto?> GetActivityHeatmapAsync(
+        Guid userId,
+        int days,
+        bool requirePublicClient,
+        CancellationToken ct = default);
     Task<LearnerProgressSnapshot> GetLearnerProgressSnapshotAsync(Guid userId, CancellationToken ct = default);
     Task<AdminDashboardDto> GetAdminDashboardAsync(CancellationToken ct = default);
 

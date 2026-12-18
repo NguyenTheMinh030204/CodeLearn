@@ -862,6 +862,121 @@ public sealed class CodeLearnDbContext(DbContextOptions<CodeLearnDbContext> opti
                 ub.Badge.IconUrl))
             .ToListAsync(ct);
 
+        var categories = await Categories
+            .AsNoTracking()
+            .OrderBy(c => c.DisplayOrder)
+            .ThenBy(c => c.Name)
+            .Select(c => new { c.Id, c.Code, c.Name })
+            .ToListAsync(ct);
+
+        var lessonCountByCategory = await LessonProgresses
+            .AsNoTracking()
+            .Where(lp => lp.UserId == userId && lp.IsCompleted && lp.Lesson.Chapter.Course.DeletedAt == null)
+            .GroupBy(lp => lp.Lesson.Chapter.Course.CategoryId)
+            .Select(g => new { CategoryId = g.Key, Count = g.Count() })
+            .ToDictionaryAsync(x => x.CategoryId, x => x.Count, ct);
+
+        var problemCountByCategory = await UserSolvedProblems
+            .AsNoTracking()
+            .Where(sp => sp.UserId == userId && sp.Problem.LessonId == null)
+            .GroupBy(sp => sp.Problem.CategoryId)
+            .Select(g => new { CategoryId = g.Key, Count = g.Count() })
+            .ToDictionaryAsync(x => x.CategoryId, x => x.Count, ct);
+
+        var categorySkills = categories
+            .Select(c => new CategorySkillDto(
+                c.Code,
+                c.Name,
+                lessonCountByCategory.GetValueOrDefault(c.Id, 0),
+                problemCountByCategory.GetValueOrDefault(c.Id, 0)))
+            .ToList();
+
+        var completedCourses = await Enrollments
+            .AsNoTracking()
+            .Where(e => e.UserId == userId && e.CompletedAt != null && e.Course.DeletedAt == null)
+            .OrderByDescending(e => e.CompletedAt)
+            .Select(e => new CompletedCourseSummaryDto(
+                e.CourseId,
+                e.Course.Code,
+                e.Course.Title,
+                e.Course.Category.Name,
+                e.Course.Level,
+                e.CompletedAt!.Value))
+            .ToListAsync(ct);
+
+        var participantContests = await ContestParticipants
+            .AsNoTracking()
+            .Where(cp => cp.UserId == userId && cp.Contest.IsPublished)
+            .OrderByDescending(cp => cp.Contest.StartAt)
+            .Take(10)
+            .Select(cp => new
+            {
+                cp.ContestId,
+                cp.Contest.Code,
+                cp.Contest.Title,
+                cp.Contest.StartAt,
+                cp.Contest.EndAt,
+                TotalProblems = cp.Contest.Problems.Count
+            })
+            .ToListAsync(ct);
+
+        var recentContests = new List<RecentContestSummaryDto>(participantContests.Count);
+        if (participantContests.Count > 0)
+        {
+            var contestIds = participantContests.Select(c => c.ContestId).ToList();
+            var contestProblems = await ContestProblems
+                .AsNoTracking()
+                .Where(cp => contestIds.Contains(cp.ContestId))
+                .Select(cp => new { cp.ContestId, cp.ProblemId, cp.Points })
+                .ToListAsync(ct);
+
+            var allContestProblemIds = contestProblems.Select(cp => cp.ProblemId).Distinct().ToList();
+            var minStartAt = participantContests.Min(c => c.StartAt);
+            var maxEndAt = participantContests.Max(c => c.EndAt);
+
+            var acceptedContestSubs = allContestProblemIds.Count > 0
+                ? await Submissions
+                    .AsNoTracking()
+                    .Where(s => s.UserId == userId
+                        && s.Status == "Accepted"
+                        && allContestProblemIds.Contains(s.ProblemId)
+                        && s.SubmittedAt >= minStartAt
+                        && s.SubmittedAt <= maxEndAt)
+                    .Select(s => new { s.ProblemId, s.SubmittedAt })
+                    .ToListAsync(ct)
+                : [];
+
+            var problemsByContest = contestProblems
+                .GroupBy(cp => cp.ContestId)
+                .ToDictionary(g => g.Key, g => g.ToList());
+
+            foreach (var c in participantContests)
+            {
+                var cProblems = problemsByContest.GetValueOrDefault(c.ContestId);
+                if (cProblems is null || cProblems.Count == 0)
+                {
+                    recentContests.Add(new RecentContestSummaryDto(
+                        c.ContestId, c.Code, c.Title, c.StartAt, 0, c.TotalProblems, 0));
+                    continue;
+                }
+
+                var solvedProblemIds = acceptedContestSubs
+                    .Where(s => s.SubmittedAt >= c.StartAt && s.SubmittedAt <= c.EndAt)
+                    .Select(s => s.ProblemId)
+                    .ToHashSet();
+
+                var solvedInContest = cProblems.Where(p => solvedProblemIds.Contains(p.ProblemId)).ToList();
+                recentContests.Add(new RecentContestSummaryDto(
+                    c.ContestId,
+                    c.Code,
+                    c.Title,
+                    c.StartAt,
+                    solvedInContest.Count,
+                    c.TotalProblems,
+                    solvedInContest.Sum(p => p.Points)));
+            }
+        }
+
         return new PublicLearnerProfileDto(
             user.Id,
             user.FullName,
@@ -879,7 +994,129 @@ public sealed class CodeLearnDbContext(DbContextOptions<CodeLearnDbContext> opti
             snapshot.CompletedCoursesCount,
             enrolledCount,
             totalBadgesCount,
-            earnedBadges);
+            earnedBadges,
+            categorySkills,
+            completedCourses,
+            recentContests);
+    }
+
+    public async Task<ActivityHeatmapDto?> GetActivityHeatmapAsync(
+        Guid userId,
+        int days,
+        bool requirePublicClient,
+        CancellationToken ct = default)
+    {
+        if (requirePublicClient)
+        {
+            var isPublicClient = await Users
+                .AsNoTracking()
+                .AnyAsync(u => u.Id == userId && u.Role == "Client" && !u.IsLocked, ct);
+
+            if (!isPublicClient)
+            {
+                return null;
+            }
+        }
+
+        // Load full activity timestamps so streak calculation is never truncated by the heatmap window.
+        var lessonTimestamps = await LessonProgresses
+            .AsNoTracking()
+            .Where(lp => lp.UserId == userId && lp.IsCompleted && lp.CompletedAt != null)
+            .Select(lp => lp.CompletedAt!.Value)
+            .ToListAsync(ct);
+
+        var submissionTimestamps = await Submissions
+            .AsNoTracking()
+            .Where(s => s.UserId == userId)
+            .Select(s => s.SubmittedAt)
+            .ToListAsync(ct);
+
+        var lessonsByDate = new Dictionary<DateOnly, int>();
+        var subsByDate = new Dictionary<DateOnly, int>();
+        var activeDates = new SortedSet<DateOnly>();
+
+        foreach (var ts in lessonTimestamps)
+        {
+            var dateVn = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(ts, VietnamTz).DateTime);
+            lessonsByDate[dateVn] = lessonsByDate.GetValueOrDefault(dateVn) + 1;
+            activeDates.Add(dateVn);
+        }
+
+        foreach (var ts in submissionTimestamps)
+        {
+            var dateVn = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(ts, VietnamTz).DateTime);
+            subsByDate[dateVn] = subsByDate.GetValueOrDefault(dateVn) + 1;
+            activeDates.Add(dateVn);
+        }
+
+        var todayVn = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(DateTimeOffset.UtcNow, VietnamTz).DateTime);
+        var isActiveToday = activeDates.Contains(todayVn);
+
+        // Keep the active streak alive until the end of today (UTC+07:00) if yesterday had activity.
+        var currentStreak = 0;
+        var streakCursor = isActiveToday ? todayVn : todayVn.AddDays(-1);
+        while (activeDates.Contains(streakCursor))
+        {
+            currentStreak++;
+            streakCursor = streakCursor.AddDays(-1);
+        }
+
+        var longestStreak = 0;
+        var runningStreak = 0;
+        DateOnly? prevDate = null;
+        foreach (var d in activeDates)
+        {
+            runningStreak = prevDate.HasValue && d == prevDate.Value.AddDays(1)
+                ? runningStreak + 1
+                : 1;
+            if (runningStreak > longestStreak)
+            {
+                longestStreak = runningStreak;
+            }
+            prevDate = d;
+        }
+
+        var startDay = todayVn.AddDays(-(days - 1));
+        var heatmapDays = new List<ActivityHeatmapDayDto>(days);
+        var totalActiveDays = 0;
+        var totalActivities = 0;
+
+        for (var offset = 0; offset < days; offset++)
+        {
+            var day = startDay.AddDays(offset);
+            var lessons = lessonsByDate.GetValueOrDefault(day);
+            var subs = subsByDate.GetValueOrDefault(day);
+            var total = lessons + subs;
+            var level = total switch
+            {
+                0 => 0,
+                <= 2 => 1,
+                <= 5 => 2,
+                <= 9 => 3,
+                _ => 4
+            };
+
+            if (total > 0)
+            {
+                totalActiveDays++;
+                totalActivities += total;
+            }
+
+            heatmapDays.Add(new ActivityHeatmapDayDto(
+                day.ToString("yyyy-MM-dd"),
+                lessons,
+                subs,
+                total,
+                level));
+        }
+
+        return new ActivityHeatmapDto(
+            currentStreak,
+            longestStreak,
+            isActiveToday,
+            totalActiveDays,
+            totalActivities,
+            heatmapDays);
     }
 
     public async Task<LearnerProgressSnapshot> GetLearnerProgressSnapshotAsync(Guid userId, CancellationToken ct = default)

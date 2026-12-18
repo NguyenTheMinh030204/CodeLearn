@@ -80,6 +80,44 @@ public sealed record EarnedBadgeSummaryDto(
     string Name,
     string? IconUrl);
 
+public sealed record ActivityHeatmapDayDto(
+    string Date,
+    int LessonsCompleted,
+    int SubmissionsCount,
+    int Total,
+    int Level);
+
+public sealed record ActivityHeatmapDto(
+    int CurrentStreak,
+    int LongestStreak,
+    bool IsActiveToday,
+    int TotalActiveDays,
+    int TotalActivities,
+    IReadOnlyList<ActivityHeatmapDayDto> Days);
+
+public sealed record CategorySkillDto(
+    string CategoryCode,
+    string CategoryName,
+    int LessonsCompleted,
+    int ProblemsSolved);
+
+public sealed record CompletedCourseSummaryDto(
+    Guid CourseId,
+    string Code,
+    string Title,
+    string CategoryName,
+    string Level,
+    DateTimeOffset CompletedAt);
+
+public sealed record RecentContestSummaryDto(
+    Guid ContestId,
+    string Code,
+    string Title,
+    DateTimeOffset StartAt,
+    int SolvedCount,
+    int TotalProblems,
+    int TotalPoints);
+
 public sealed record PublicLearnerProfileDto(
     Guid UserId,
     string FullName,
@@ -97,7 +135,10 @@ public sealed record PublicLearnerProfileDto(
     int CoursesCompleted,
     int EnrolledCoursesCount,
     int TotalBadgesCount,
-    IReadOnlyList<EarnedBadgeSummaryDto> EarnedBadges);
+    IReadOnlyList<EarnedBadgeSummaryDto> EarnedBadges,
+    IReadOnlyList<CategorySkillDto> CategorySkills,
+    IReadOnlyList<CompletedCourseSummaryDto> CompletedCourses,
+    IReadOnlyList<RecentContestSummaryDto> RecentContests);
 
 public sealed record AchievementBadgeDto(
     Guid Id,

@@ -69,6 +69,26 @@ public sealed class AnalyticsService(
             ?? throw new NotFoundException("Không tìm thấy hồ sơ học viên.", "LEARNER_NOT_FOUND");
     }
 
+    public async Task<ActivityHeatmapDto> GetMyActivityHeatmapAsync(
+        Guid userId,
+        int days,
+        CancellationToken ct = default)
+    {
+        var clampedDays = Math.Clamp(days <= 0 ? 365 : days, 30, 365);
+        return await db.GetActivityHeatmapAsync(userId, clampedDays, requirePublicClient: false, ct)
+            ?? new ActivityHeatmapDto(0, 0, false, 0, 0, []);
+    }
+
+    public async Task<ActivityHeatmapDto> GetPublicActivityHeatmapAsync(
+        Guid userId,
+        int days,
+        CancellationToken ct = default)
+    {
+        var clampedDays = Math.Clamp(days <= 0 ? 365 : days, 30, 365);
+        return await db.GetActivityHeatmapAsync(userId, clampedDays, requirePublicClient: true, ct)
+            ?? throw new NotFoundException("Không tìm thấy hồ sơ học viên.", "LEARNER_NOT_FOUND");
+    }
+
     public async Task<AchievementsResponseDto> GetAchievementsAsync(Guid userId, CancellationToken ct = default)
     {
         var snapshot = await db.GetLearnerProgressSnapshotAsync(userId, ct);

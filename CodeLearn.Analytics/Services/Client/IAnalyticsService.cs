@@ -13,5 +13,9 @@ public interface IAnalyticsService
 
     Task<PublicLearnerProfileDto> GetPublicLearnerProfileAsync(Guid userId, CancellationToken ct = default);
 
+    Task<ActivityHeatmapDto> GetMyActivityHeatmapAsync(Guid userId, int days, CancellationToken ct = default);
+
+    Task<ActivityHeatmapDto> GetPublicActivityHeatmapAsync(Guid userId, int days, CancellationToken ct = default);
+
     Task<AchievementsResponseDto> GetAchievementsAsync(Guid userId, CancellationToken ct = default);
 }
