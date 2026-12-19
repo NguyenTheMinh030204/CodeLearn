@@ -5,11 +5,11 @@ public sealed class UserSolvedProblem
 {
     public Guid UserId { get; set; }
     public Guid ProblemId { get; set; }
-    public Guid FirstAcceptedSubmissionId { get; set; }
+    public Guid? FirstAcceptedSubmissionId { get; set; }
     public bool IsOvertime { get; set; }
     public int PointsAwarded { get; set; }
     public DateTimeOffset SolvedAt { get; set; }
 
     public Problem Problem { get; set; } = null!;
-    public Submission FirstAcceptedSubmission { get; set; } = null!;
+    public Submission? FirstAcceptedSubmission { get; set; }
 }

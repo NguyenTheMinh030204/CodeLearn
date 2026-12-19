@@ -17,6 +17,9 @@ public sealed class LessonProgressConfiguration : IEntityTypeConfiguration<Lesso
         builder.Property(x => x.CompletedAt).HasColumnName("completed_at");
         builder.Property(x => x.LastAccessedAt).HasColumnName("last_accessed_at").HasDefaultValueSql("NOW()").IsRequired();
 
+        builder.HasIndex(x => new { x.UserId, x.IsCompleted, x.CompletedAt });
+        builder.HasQueryFilter(x => x.Lesson.Chapter.Course.DeletedAt == null);
+
         builder.HasOne(x => x.Lesson)
             .WithMany(l => l.LessonProgresses)
             .HasForeignKey(x => x.LessonId)

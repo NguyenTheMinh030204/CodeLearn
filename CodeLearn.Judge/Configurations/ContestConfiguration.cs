@@ -8,7 +8,11 @@ public sealed class ContestConfiguration : IEntityTypeConfiguration<Contest>
 {
     public void Configure(EntityTypeBuilder<Contest> builder)
     {
-        builder.ToTable("contests");
+        builder.ToTable("contests", t =>
+        {
+            t.HasCheckConstraint("ck_contests_time_range", "\"EndAt\" > \"StartAt\"");
+            t.HasCheckConstraint("ck_contests_penalty_non_negative", "\"PenaltyMinutes\" >= 0");
+        });
 
         builder.HasKey(x => x.Id);
 
@@ -31,6 +35,7 @@ public sealed class ContestConfiguration : IEntityTypeConfiguration<Contest>
 
         builder.HasIndex(x => x.Code).IsUnique();
         builder.HasIndex(x => new { x.IsPublished, x.StartAt, x.EndAt });
+        builder.Property<uint>("xmin").IsRowVersion();
     }
 }
 
@@ -38,7 +43,10 @@ public sealed class ContestProblemConfiguration : IEntityTypeConfiguration<Conte
 {
     public void Configure(EntityTypeBuilder<ContestProblem> builder)
     {
-        builder.ToTable("contest_problems");
+        builder.ToTable("contest_problems", t =>
+        {
+            t.HasCheckConstraint("ck_contest_problems_points_non_negative", "\"Points\" >= 0");
+        });
 
         builder.HasKey(x => new { x.ContestId, x.ProblemId });
 
@@ -60,6 +68,7 @@ public sealed class ContestProblemConfiguration : IEntityTypeConfiguration<Conte
             .OnDelete(DeleteBehavior.Cascade);
 
         builder.HasIndex(x => new { x.ContestId, x.OrderIndex }).IsUnique();
+        builder.HasIndex(x => new { x.ContestId, x.Label }).IsUnique();
     }
 }
 

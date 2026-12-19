@@ -27,5 +27,7 @@ public sealed class LearningResourceConfiguration : IEntityTypeConfiguration<Lea
             .WithMany(l => l.LearningResources)
             .HasForeignKey(x => x.LessonId)
             .OnDelete(DeleteBehavior.Cascade);
+
+        builder.HasQueryFilter(x => x.Lesson.Chapter.Course.DeletedAt == null);
     }
 }

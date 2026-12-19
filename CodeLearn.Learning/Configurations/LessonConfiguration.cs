@@ -31,8 +31,10 @@ public sealed class LessonConfiguration : IEntityTypeConfiguration<Lesson>
         builder.Property(x => x.LastEmbeddedAt).HasColumnName("last_embedded_at");
         builder.Property(x => x.CreatedAt).HasColumnName("created_at").HasDefaultValueSql("NOW()").IsRequired();
         builder.Property(x => x.UpdatedAt).HasColumnName("updated_at").HasDefaultValueSql("NOW()").IsRequired();
+        builder.Property<uint>("xmin").IsRowVersion();
 
         builder.HasIndex(x => new { x.ChapterId, x.OrderIndex }).IsUnique();
+        builder.HasQueryFilter(x => x.Chapter.Course.DeletedAt == null);
 
         builder.HasOne(x => x.Chapter)
             .WithMany(c => c.Lessons)

@@ -13,7 +13,7 @@ public sealed class UserSolvedProblemConfiguration : IEntityTypeConfiguration<Us
         builder.HasKey(x => new { x.UserId, x.ProblemId });
         builder.Property(x => x.UserId).HasColumnName("user_id");
         builder.Property(x => x.ProblemId).HasColumnName("problem_id");
-        builder.Property(x => x.FirstAcceptedSubmissionId).HasColumnName("first_accepted_submission_id").IsRequired();
+        builder.Property(x => x.FirstAcceptedSubmissionId).HasColumnName("first_accepted_submission_id");
         builder.Property(x => x.IsOvertime).HasColumnName("is_overtime").HasDefaultValue(false).IsRequired();
         builder.Property(x => x.PointsAwarded).HasColumnName("points_awarded").HasDefaultValue(0).IsRequired();
         builder.Property(x => x.SolvedAt).HasColumnName("solved_at").HasDefaultValueSql("NOW()").IsRequired();
@@ -26,6 +26,6 @@ public sealed class UserSolvedProblemConfiguration : IEntityTypeConfiguration<Us
         builder.HasOne(x => x.FirstAcceptedSubmission)
             .WithMany()
             .HasForeignKey(x => x.FirstAcceptedSubmissionId)
-            .OnDelete(DeleteBehavior.Restrict);
+            .OnDelete(DeleteBehavior.SetNull);
     }
 }

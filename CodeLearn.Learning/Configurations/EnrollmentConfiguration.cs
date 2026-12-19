@@ -20,5 +20,7 @@ public sealed class EnrollmentConfiguration : IEntityTypeConfiguration<Enrollmen
             .WithMany(c => c.Enrollments)
             .HasForeignKey(x => x.CourseId)
             .OnDelete(DeleteBehavior.Cascade);
+
+        builder.HasQueryFilter(x => x.Course.DeletedAt == null);
     }
 }

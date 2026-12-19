@@ -19,8 +19,10 @@ public sealed class ChapterConfiguration : IEntityTypeConfiguration<Chapter>
         builder.Property(x => x.OrderIndex).HasColumnName("order_index").IsRequired();
         builder.Property(x => x.CreatedAt).HasColumnName("created_at").HasDefaultValueSql("NOW()").IsRequired();
         builder.Property(x => x.UpdatedAt).HasColumnName("updated_at").HasDefaultValueSql("NOW()").IsRequired();
+        builder.Property<uint>("xmin").IsRowVersion();
 
         builder.HasIndex(x => new { x.CourseId, x.OrderIndex }).IsUnique();
+        builder.HasQueryFilter(x => x.Course.DeletedAt == null);
 
         builder.HasOne(x => x.Course)
             .WithMany(c => c.Chapters)

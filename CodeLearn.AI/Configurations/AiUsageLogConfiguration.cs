@@ -17,5 +17,6 @@ public sealed class AiUsageLogConfiguration : IEntityTypeConfiguration<AiUsageLo
         builder.Property(x => x.Mode).HasColumnName("mode").HasMaxLength(30).IsRequired();
         builder.Property(x => x.TotalTokens).HasColumnName("total_tokens").HasDefaultValue(0).IsRequired();
         builder.Property(x => x.CreatedAt).HasColumnName("created_at").HasDefaultValueSql("NOW()").IsRequired();
+        builder.HasIndex(x => new { x.UserId, x.CreatedAt });
     }
 }

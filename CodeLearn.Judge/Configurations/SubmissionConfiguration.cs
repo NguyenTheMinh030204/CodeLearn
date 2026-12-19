@@ -33,6 +33,12 @@ public sealed class SubmissionConfiguration : IEntityTypeConfiguration<Submissio
         builder.Property(x => x.IsOvertime).HasColumnName("is_overtime").HasDefaultValue(false).IsRequired();
         builder.Property(x => x.SubmittedAt).HasColumnName("submitted_at").HasDefaultValueSql("NOW()").IsRequired();
         builder.Property(x => x.JudgedAt).HasColumnName("judged_at");
+        builder.Property<uint>("xmin").IsRowVersion();
+
+        builder.HasIndex(x => new { x.UserId, x.SubmittedAt });
+        builder.HasIndex(x => x.SubmittedAt);
+        builder.HasIndex(x => new { x.UserId, x.ProblemId, x.Status });
+        builder.HasIndex(x => new { x.Status, x.SubmittedAt });
 
         builder.HasOne(x => x.Problem)
             .WithMany(p => p.Submissions)

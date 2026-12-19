@@ -43,5 +43,8 @@ public sealed class ProblemConfiguration : IEntityTypeConfiguration<Problem>
         builder.Property(x => x.CreatedBy).HasColumnName("created_by");
         builder.Property(x => x.CreatedAt).HasColumnName("created_at").HasDefaultValueSql("NOW()").IsRequired();
         builder.Property(x => x.UpdatedAt).HasColumnName("updated_at").HasDefaultValueSql("NOW()").IsRequired();
+        builder.Property<uint>("xmin").IsRowVersion();
+
+        builder.HasIndex(x => new { x.IsPublished, x.LessonId });
     }
 }

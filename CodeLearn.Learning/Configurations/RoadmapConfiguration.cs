@@ -28,6 +28,7 @@ public sealed class RoadmapConfiguration : IEntityTypeConfiguration<Roadmap>
 
         builder.HasIndex(x => x.Code).IsUnique();
         builder.HasIndex(x => x.IsPublished);
+        builder.Property<uint>("xmin").IsRowVersion();
     }
 }
 
@@ -50,5 +51,6 @@ public sealed class RoadmapCourseConfiguration : IEntityTypeConfiguration<Roadma
             .OnDelete(DeleteBehavior.Cascade);
 
         builder.HasIndex(x => new { x.RoadmapId, x.OrderIndex }).IsUnique();
+        builder.HasQueryFilter(x => x.Course.DeletedAt == null);
     }
 }

@@ -18,6 +18,7 @@ public sealed class ProgrammingLanguageConfiguration : IEntityTypeConfiguration<
 
         builder.Property(x => x.Name).HasColumnName("name").HasMaxLength(100).IsRequired();
         builder.Property(x => x.Judge0LanguageId).HasColumnName("judge0_language_id").IsRequired();
+        builder.HasIndex(x => x.Judge0LanguageId).IsUnique();
         builder.Property(x => x.MonacoLanguage).HasColumnName("monaco_language").HasMaxLength(50).IsRequired();
         builder.Property(x => x.DefaultTemplate).HasColumnName("default_template").IsRequired();
         builder.Property(x => x.IsActive).HasColumnName("is_active").HasDefaultValue(true).IsRequired();

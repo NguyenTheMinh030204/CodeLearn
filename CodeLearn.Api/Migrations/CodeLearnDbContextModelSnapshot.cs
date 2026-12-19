@@ -182,7 +182,7 @@ namespace CodeLearn.Api.Migrations
 
                     b.HasKey("Id");
 
-                    b.HasIndex("UserId");
+                    b.HasIndex("UserId", "CreatedAt");
 
                     b.ToTable("ai_usage_logs", (string)null);
                 });
@@ -523,6 +523,12 @@ namespace CodeLearn.Api.Migrations
                         .HasColumnName("updated_at")
                         .HasDefaultValueSql("NOW()");
 
+                    b.Property<uint>("xmin")
+                        .IsConcurrencyToken()
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("xid")
+                        .HasColumnName("xmin");
+
                     b.HasKey("Id");
 
                     b.HasIndex("Code")
@@ -601,6 +607,12 @@ namespace CodeLearn.Api.Migrations
                     b.Property<DateTimeOffset>("UpdatedAt")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<uint>("xmin")
+                        .IsConcurrencyToken()
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("xid")
+                        .HasColumnName("xmin");
+
                     b.HasKey("Id");
 
                     b.HasIndex("Code")
@@ -610,7 +622,12 @@ namespace CodeLearn.Api.Migrations
 
                     b.HasIndex("IsPublished", "StartAt", "EndAt");
 
-                    b.ToTable("contests", (string)null);
+                    b.ToTable("contests", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_contests_penalty_non_negative", "\"PenaltyMinutes\" >= 0");
+
+                            t.HasCheckConstraint("ck_contests_time_range", "\"EndAt\" > \"StartAt\"");
+                        });
                 });
 
             modelBuilder.Entity("CodeLearn.Judge.Entities.ContestParticipant", b =>
@@ -656,10 +673,16 @@ namespace CodeLearn.Api.Migrations
 
                     b.HasIndex("ProblemId");
 
+                    b.HasIndex("ContestId", "Label")
+                        .IsUnique();
+
                     b.HasIndex("ContestId", "OrderIndex")
                         .IsUnique();
 
-                    b.ToTable("contest_problems", (string)null);
+                    b.ToTable("contest_problems", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_contest_problems_points_non_negative", "\"Points\" >= 0");
+                        });
                 });
 
             modelBuilder.Entity("CodeLearn.Judge.Entities.Problem", b =>
@@ -757,6 +780,12 @@ namespace CodeLearn.Api.Migrations
                         .HasColumnName("updated_at")
                         .HasDefaultValueSql("NOW()");
 
+                    b.Property<uint>("xmin")
+                        .IsConcurrencyToken()
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("xid")
+                        .HasColumnName("xmin");
+
                     b.HasKey("Id");
 
                     b.HasIndex("CategoryId");
@@ -770,6 +799,8 @@ namespace CodeLearn.Api.Migrations
 
                     b.HasIndex("Slug")
                         .IsUnique();
+
+                    b.HasIndex("IsPublished", "LessonId");
 
                     b.ToTable("problems", null, t =>
                         {
@@ -888,6 +919,9 @@ namespace CodeLearn.Api.Migrations
                     b.HasIndex("Code")
                         .IsUnique();
 
+                    b.HasIndex("Judge0LanguageId")
+                        .IsUnique();
+
                     b.ToTable("programming_languages", (string)null);
                 });
 
@@ -965,6 +999,12 @@ namespace CodeLearn.Api.Migrations
                         .HasColumnType("uuid")
                         .HasColumnName("user_id");
 
+                    b.Property<uint>("xmin")
+                        .IsConcurrencyToken()
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("xid")
+                        .HasColumnName("xmin");
+
                     b.HasKey("Id");
 
                     b.HasIndex("Code")
@@ -976,7 +1016,13 @@ namespace CodeLearn.Api.Migrations
 
                     b.HasIndex("ProblemId");
 
-                    b.HasIndex("UserId");
+                    b.HasIndex("SubmittedAt");
+
+                    b.HasIndex("Status", "SubmittedAt");
+
+                    b.HasIndex("UserId", "SubmittedAt");
+
+                    b.HasIndex("UserId", "ProblemId", "Status");
 
                     b.ToTable("submissions", null, t =>
                         {
@@ -1098,7 +1144,7 @@ namespace CodeLearn.Api.Migrations
                         .HasColumnType("uuid")
                         .HasColumnName("problem_id");
 
-                    b.Property<Guid>("FirstAcceptedSubmissionId")
+                    b.Property<Guid?>("FirstAcceptedSubmissionId")
                         .HasColumnType("uuid")
                         .HasColumnName("first_accepted_submission_id");
 
@@ -1205,6 +1251,12 @@ namespace CodeLearn.Api.Migrations
                         .HasColumnName("updated_at")
                         .HasDefaultValueSql("NOW()");
 
+                    b.Property<uint>("xmin")
+                        .IsConcurrencyToken()
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("xid")
+                        .HasColumnName("xmin");
+
                     b.HasKey("Id");
 
                     b.HasIndex("CourseId", "OrderIndex")
@@ -1285,17 +1337,27 @@ namespace CodeLearn.Api.Migrations
                         .HasColumnName("updated_at")
                         .HasDefaultValueSql("NOW()");
 
+                    b.Property<uint>("xmin")
+                        .IsConcurrencyToken()
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("xid")
+                        .HasColumnName("xmin");
+
                     b.HasKey("Id");
 
                     b.HasIndex("CategoryId");
 
                     b.HasIndex("Code")
-                        .IsUnique();
+                        .IsUnique()
+                        .HasFilter("deleted_at IS NULL");
 
                     b.HasIndex("CreatedBy");
 
                     b.HasIndex("Slug")
-                        .IsUnique();
+                        .IsUnique()
+                        .HasFilter("deleted_at IS NULL");
+
+                    b.HasIndex("IsPublished", "DeletedAt");
 
                     b.ToTable("courses", (string)null);
                 });
@@ -1348,6 +1410,12 @@ namespace CodeLearn.Api.Migrations
                     b.Property<Guid>("UserId")
                         .HasColumnType("uuid")
                         .HasColumnName("user_id");
+
+                    b.Property<uint>("xmin")
+                        .IsConcurrencyToken()
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("xid")
+                        .HasColumnName("xmin");
 
                     b.HasKey("Id");
 
@@ -1577,6 +1645,12 @@ namespace CodeLearn.Api.Migrations
                         .HasColumnType("text")
                         .HasColumnName("video_url");
 
+                    b.Property<uint>("xmin")
+                        .IsConcurrencyToken()
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("xid")
+                        .HasColumnName("xmin");
+
                     b.HasKey("Id");
 
                     b.HasIndex("ProblemId");
@@ -1622,6 +1696,8 @@ namespace CodeLearn.Api.Migrations
 
                     b.HasIndex("LessonId");
 
+                    b.HasIndex("UserId", "IsCompleted", "CompletedAt");
+
                     b.ToTable("lesson_progresses", (string)null);
                 });
 
@@ -1658,6 +1734,12 @@ namespace CodeLearn.Api.Migrations
 
                     b.Property<DateTimeOffset>("UpdatedAt")
                         .HasColumnType("timestamp with time zone");
+
+                    b.Property<uint>("xmin")
+                        .IsConcurrencyToken()
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("xid")
+                        .HasColumnName("xmin");
 
                     b.HasKey("Id");
 
@@ -1962,8 +2044,7 @@ namespace CodeLearn.Api.Migrations
                     b.HasOne("CodeLearn.Judge.Entities.Submission", "FirstAcceptedSubmission")
                         .WithMany()
                         .HasForeignKey("FirstAcceptedSubmissionId")
-                        .OnDelete(DeleteBehavior.Restrict)
-                        .IsRequired();
+                        .OnDelete(DeleteBehavior.SetNull);
 
                     b.HasOne("CodeLearn.Judge.Entities.Problem", "Problem")
                         .WithMany()
