@@ -16,6 +16,7 @@ public sealed class TokenService(
 {
     public string SessionKey(Guid userId) => $"session:{userId}";
     public string RefreshKey(string tokenHash) => $"refresh:{tokenHash}";
+    public string RotatedRefreshKey(string tokenHash) => $"refresh:rotated:{tokenHash}";
 
     public (string Token, int ExpiresInSeconds) GenerateAccessToken(User user, string sessionId)
     {

@@ -23,13 +23,19 @@ public sealed class AuthService(
     INotificationDispatcher notificationDispatcher) : IAuthService
 {
     private static readonly TimeSpan OtpTtl = TimeSpan.FromMinutes(2);
+    private static readonly TimeSpan ResetOtpVerifiedTtl = TimeSpan.FromMinutes(5);
     private static readonly TimeSpan PendingRegisterTtl = TimeSpan.FromMinutes(15);
     private static readonly TimeSpan OtpCooldownTtl = TimeSpan.FromSeconds(60);
+    private static readonly TimeSpan RotatedRefreshMarkerTtl = TimeSpan.FromMinutes(15);
+    private static readonly User DummyUser = new() { Email = "timing-guard@codelearn.local" };
+    private static readonly string DummyPasswordHash =
+        new PasswordHasher<User>().HashPassword(DummyUser, "CodeLearnTimingGuard!2026");
     private const int MaxOtpAttempts = 5;
     private const int MaxOtpSendPerSession = 5;
     private const int DefaultLoginMaxFailedAttempts = 5;
     private const int DefaultLoginFailWindowMinutes = 15;
     private const int DefaultLoginLockoutMinutes = 15;
+    private const int GlobalLockoutMultiplier = 3;
 
     public async Task<RegisterResponse> RegisterAsync(RegisterRequest request, CancellationToken ct = default)
     {
@@ -169,9 +175,10 @@ public sealed class AuthService(
         await IssueOtpAsync(email, "verify", "CodeLearn — Gửi lại mã xác thực email", "Xác thực tài khoản", ct);
     }
 
-    public async Task<LoginResponse> LoginAsync(LoginRequest request, CancellationToken ct = default)
+    public async Task<LoginResponse> LoginAsync(LoginRequest request, string? clientIp = null, CancellationToken ct = default)
     {
         var email = IdentityInputValidator.NormalizeAndValidateEmail(request.Email);
+        var normalizedIp = string.IsNullOrWhiteSpace(clientIp) ? null : clientIp.Trim();
         if (string.IsNullOrEmpty(request.Password))
         {
             throw new AppException("Mật khẩu không được để trống.", 400, "VALIDATION_ERROR");
@@ -185,29 +192,42 @@ public sealed class AuthService(
                 "VALIDATION_ERROR");
         }
 
-        await EnsureLoginNotLockedAsync(email);
+        await EnsureLoginNotLockedAsync(email, normalizedIp);
 
         var user = await db.Users.FirstOrDefaultAsync(u => u.Email == email, ct);
         if (user is null)
         {
-            await HandleFailedLoginAttemptAsync(email);
+            // Equalizes PBKDF2 work when the account does not exist to mitigate timing-based account enumeration.
+            _ = passwordHasher.VerifyHashedPassword(DummyUser, DummyPasswordHash, request.Password);
+            await HandleFailedLoginAttemptAsync(email, normalizedIp);
         }
 
         var verifyResult = passwordHasher.VerifyHashedPassword(user!, user!.PasswordHash, request.Password);
         if (verifyResult == PasswordVerificationResult.Failed)
         {
-            await HandleFailedLoginAttemptAsync(email);
+            await HandleFailedLoginAttemptAsync(email, normalizedIp);
         }
 
-        EnsureUserCanAccess(user);
+        EnsureUserCanAccess(user!);
+
+        if (verifyResult == PasswordVerificationResult.SuccessRehashNeeded)
+        {
+            user!.PasswordHash = passwordHasher.HashPassword(user, request.Password);
+            await db.SaveChangesAsync(ct);
+        }
+
         await redis.DeleteAsync(LoginFailKey(email));
+        if (normalizedIp is not null)
+        {
+            await redis.DeleteAsync(LoginScopedFailKey(email, normalizedIp));
+        }
 
         var sessionId = Guid.NewGuid().ToString("N");
-        var (accessToken, expiresInSeconds) = tokenService.GenerateAccessToken(user, sessionId);
+        var (accessToken, expiresInSeconds) = tokenService.GenerateAccessToken(user!, sessionId);
         var refreshToken = tokenService.GenerateRefreshToken();
-        await tokenService.StoreSessionAsync(user, sessionId, refreshToken, GetRefreshTtl());
+        await tokenService.StoreSessionAsync(user!, sessionId, refreshToken, GetRefreshTtl());
 
-        return new LoginResponse(accessToken, refreshToken, expiresInSeconds, user.ToDto());
+        return new LoginResponse(accessToken, refreshToken, expiresInSeconds, user!.ToDto());
     }
 
     public async Task<TokenResponse> RefreshTokenAsync(RefreshTokenRequest request, CancellationToken ct = default)
@@ -217,11 +237,21 @@ public sealed class AuthService(
             throw new UnauthorizedException("Refresh token không hợp lệ.", "INVALID_REFRESH_TOKEN");
         }
 
-        // Dùng GETDEL atomic để chống race condition khi 2 request refresh gửi song song.
+        // Atomic GETDEL prevents concurrent refresh race conditions.
         var tokenHash = tokenService.HashToken(request.RefreshToken.Trim());
         var rawValue = await redis.GetAndDeleteAsync(tokenService.RefreshKey(tokenHash));
         if (string.IsNullOrWhiteSpace(rawValue))
         {
+            var replayedUserRaw = await redis.GetAsync(tokenService.RotatedRefreshKey(tokenHash));
+            if (Guid.TryParse(replayedUserRaw, out var replayedUserId))
+            {
+                await tokenService.RevokeSessionAsync(replayedUserId);
+                await redis.DeleteAsync(tokenService.RotatedRefreshKey(tokenHash));
+                throw new UnauthorizedException(
+                    "Phát hiện sử dụng lại refresh token đã thu hồi. Phiên đăng nhập đã bị vô hiệu hóa.",
+                    "INVALID_REFRESH_TOKEN");
+            }
+
             throw new UnauthorizedException("Phiên đăng nhập đã hết hạn hoặc không hợp lệ.", "INVALID_REFRESH_TOKEN");
         }
 
@@ -246,6 +276,7 @@ public sealed class AuthService(
         var (accessToken, expiresInSeconds) = tokenService.GenerateAccessToken(user, newSessionId);
         var newRefreshToken = tokenService.GenerateRefreshToken();
         await tokenService.StoreSessionAsync(user, newSessionId, newRefreshToken, GetRefreshTtl());
+        await redis.SetAsync(tokenService.RotatedRefreshKey(tokenHash), userId.ToString(), RotatedRefreshMarkerTtl);
 
         return new TokenResponse(accessToken, newRefreshToken, expiresInSeconds);
     }
@@ -284,11 +315,16 @@ public sealed class AuthService(
 
         if (!VerifyHash(entry.OtpHash, otp))
         {
-            await HandleFailedOtpAttemptAsync("reset", email, otpKey);
+            await HandleFailedOtpAttemptAsync("reset", email, otpKey, entry.IsVerified ? ResetOtpVerifiedTtl : OtpTtl);
         }
 
-        // Gia hạn nhẹ TTL lên 5 phút sau khi xác thực OTP hợp lệ để người dùng kịp nhập mật khẩu mới.
-        await redis.SetAsync(otpKey, rawJson!, TimeSpan.FromMinutes(5));
+        // Extend TTL once upon successful OTP verification so callers cannot indefinitely prolong expiration.
+        if (!entry.IsVerified)
+        {
+            var verifiedJson = JsonSerializer.Serialize(entry with { IsVerified = true });
+            await redis.SetAsync(otpKey, verifiedJson, ResetOtpVerifiedTtl);
+            await redis.DeleteAsync(OtpAttemptsKey("reset", email));
+        }
     }
 
     public async Task ResetPasswordAsync(ResetPasswordRequest request, CancellationToken ct = default)
@@ -297,13 +333,22 @@ public sealed class AuthService(
         var otp = ValidateOtpFormat(request.Otp);
         IdentityInputValidator.ValidateNewPassword(request.NewPassword, "Mật khẩu mới");
 
-        var rawJson = await redis.GetAsync(OtpKey("reset", email));
+        var otpKey = OtpKey("reset", email);
+        var rawJson = await redis.GetAsync(otpKey);
         var entry = DeserializeEntry<OtpCacheEntry>(rawJson)
             ?? throw new AppException("Mã OTP không tồn tại hoặc đã hết hạn.", 400, "INVALID_OR_EXPIRED_OTP");
 
         if (!VerifyHash(entry.OtpHash, otp))
         {
-            await HandleFailedOtpAttemptAsync("reset", email, OtpKey("reset", email));
+            await HandleFailedOtpAttemptAsync("reset", email, otpKey, entry.IsVerified ? ResetOtpVerifiedTtl : OtpTtl);
+        }
+
+        // Atomic GETDEL after hash verification prevents concurrent reset-password replays without letting wrong guesses delete a valid OTP.
+        var consumedJson = await redis.GetAndDeleteAsync(otpKey);
+        var consumedEntry = DeserializeEntry<OtpCacheEntry>(consumedJson);
+        if (consumedEntry is null || !VerifyHash(consumedEntry.OtpHash, otp))
+        {
+            throw new AppException("Mã OTP không tồn tại hoặc đã hết hạn.", 400, "INVALID_OR_EXPIRED_OTP");
         }
 
         var user = await db.Users.FirstOrDefaultAsync(u => u.Email == email, ct)
@@ -312,7 +357,6 @@ public sealed class AuthService(
         user.PasswordHash = passwordHasher.HashPassword(user, request.NewPassword);
         await db.SaveChangesAsync(ct);
 
-        await redis.DeleteAsync(OtpKey("reset", email));
         await redis.DeleteAsync(OtpCooldownKey("reset", email));
         await redis.DeleteAsync(OtpAttemptsKey("reset", email));
         await redis.DeleteAsync(OtpSendCountKey("reset", email));
@@ -400,12 +444,6 @@ public sealed class AuthService(
         }
     }
 
-    private static bool VerifyHashedOtp(string? rawJson, string inputOtp)
-    {
-        var entry = DeserializeEntry<OtpCacheEntry>(rawJson);
-        return entry is not null && VerifyHash(entry.OtpHash, inputOtp);
-    }
-
     private static bool VerifyHash(string expectedHexHash, string inputOtp)
     {
         if (string.IsNullOrEmpty(expectedHexHash) || string.IsNullOrWhiteSpace(inputOtp))
@@ -422,16 +460,25 @@ public sealed class AuthService(
     private static string HashOtp(string otp) =>
         Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(otp)));
 
-    private sealed record OtpCacheEntry(string Email, string Purpose, string OtpHash, DateTimeOffset CreatedAt);
+    private sealed record OtpCacheEntry(
+        string Email,
+        string Purpose,
+        string OtpHash,
+        DateTimeOffset CreatedAt,
+        bool IsVerified = false);
     private sealed record PendingRegistrationEntry(string FullName, string Email, string PasswordHash, DateTimeOffset CreatedAt);
 
     private static string GenerateUserCode() =>
         $"USR-{DateTimeOffset.UtcNow:yyMMdd}{RandomNumberGenerator.GetHexString(6)}";
 
-    private async Task HandleFailedOtpAttemptAsync(string type, string email, string targetKeyToInvalidate)
+    private async Task HandleFailedOtpAttemptAsync(
+        string type,
+        string email,
+        string targetKeyToInvalidate,
+        TimeSpan? attemptsTtl = null)
     {
         var attemptsKey = OtpAttemptsKey(type, email);
-        var attempts = await redis.IncrementAsync(attemptsKey, OtpTtl);
+        var attempts = await redis.IncrementAsync(attemptsKey, attemptsTtl ?? OtpTtl);
         if (attempts >= MaxOtpAttempts)
         {
             await redis.DeleteAsync(targetKeyToInvalidate);
@@ -448,9 +495,18 @@ public sealed class AuthService(
             "INVALID_OR_EXPIRED_OTP");
     }
 
-    private async Task EnsureLoginNotLockedAsync(string email)
+    private async Task EnsureLoginNotLockedAsync(string email, string? clientIp)
     {
-        var rawLockedUntil = await redis.GetAsync(LoginLockKey(email));
+        await ThrowIfLockedAsync(LoginLockKey(email));
+        if (clientIp is not null)
+        {
+            await ThrowIfLockedAsync(LoginScopedLockKey(email, clientIp));
+        }
+    }
+
+    private async Task ThrowIfLockedAsync(string lockKey)
+    {
+        var rawLockedUntil = await redis.GetAsync(lockKey);
         if (string.IsNullOrEmpty(rawLockedUntil))
         {
             return;
@@ -470,24 +526,59 @@ public sealed class AuthService(
             "TOO_MANY_LOGIN_ATTEMPTS");
     }
 
-    // Tracks failures by normalized email (including unknown emails) to prevent account enumeration via lockout behavior.
-    private async Task HandleFailedLoginAttemptAsync(string email)
+    // Applies strict lockout per (email, ip) and a higher global per-email cap to resist both single-IP lockout DoS and distributed stuffing.
+    private async Task HandleFailedLoginAttemptAsync(string email, string? clientIp)
     {
         var (maxAttempts, windowMinutes, lockoutMinutes) = GetLoginLockoutSettings();
-        var failKey = LoginFailKey(email);
-        var attempts = await redis.IncrementAsync(failKey, TimeSpan.FromMinutes(windowMinutes));
+        var windowDuration = TimeSpan.FromMinutes(windowMinutes);
+        var lockoutDuration = TimeSpan.FromMinutes(lockoutMinutes);
 
-        if (attempts >= maxAttempts)
+        if (clientIp is not null)
         {
-            var lockoutDuration = TimeSpan.FromMinutes(lockoutMinutes);
-            var lockedUntilUnix = DateTimeOffset.UtcNow.Add(lockoutDuration).ToUnixTimeSeconds();
-            await redis.SetAsync(LoginLockKey(email), lockedUntilUnix.ToString(), lockoutDuration);
-            await redis.DeleteAsync(failKey);
+            var scopedFailKey = LoginScopedFailKey(email, clientIp);
+            var scopedAttempts = await redis.IncrementAsync(scopedFailKey, windowDuration);
+            if (scopedAttempts >= maxAttempts)
+            {
+                var lockedUntilUnix = DateTimeOffset.UtcNow.Add(lockoutDuration).ToUnixTimeSeconds();
+                await redis.SetAsync(LoginScopedLockKey(email, clientIp), lockedUntilUnix.ToString(), lockoutDuration);
+                await redis.DeleteAsync(scopedFailKey);
 
-            throw new AppException(
-                $"Bạn đã nhập sai mật khẩu quá {maxAttempts} lần. Vui lòng thử lại sau {lockoutMinutes} phút.",
-                429,
-                "TOO_MANY_LOGIN_ATTEMPTS");
+                throw new AppException(
+                    $"Bạn đã nhập sai mật khẩu quá {maxAttempts} lần. Vui lòng thử lại sau {lockoutMinutes} phút.",
+                    429,
+                    "TOO_MANY_LOGIN_ATTEMPTS");
+            }
+
+            var globalFailKey = LoginFailKey(email);
+            var globalMaxAttempts = maxAttempts * GlobalLockoutMultiplier;
+            var globalAttempts = await redis.IncrementAsync(globalFailKey, windowDuration);
+            if (globalAttempts >= globalMaxAttempts)
+            {
+                var lockedUntilUnix = DateTimeOffset.UtcNow.Add(lockoutDuration).ToUnixTimeSeconds();
+                await redis.SetAsync(LoginLockKey(email), lockedUntilUnix.ToString(), lockoutDuration);
+                await redis.DeleteAsync(globalFailKey);
+
+                throw new AppException(
+                    $"Bạn đã nhập sai mật khẩu quá nhiều lần. Vui lòng thử lại sau {lockoutMinutes} phút.",
+                    429,
+                    "TOO_MANY_LOGIN_ATTEMPTS");
+            }
+        }
+        else
+        {
+            var failKey = LoginFailKey(email);
+            var attempts = await redis.IncrementAsync(failKey, windowDuration);
+            if (attempts >= maxAttempts)
+            {
+                var lockedUntilUnix = DateTimeOffset.UtcNow.Add(lockoutDuration).ToUnixTimeSeconds();
+                await redis.SetAsync(LoginLockKey(email), lockedUntilUnix.ToString(), lockoutDuration);
+                await redis.DeleteAsync(failKey);
+
+                throw new AppException(
+                    $"Bạn đã nhập sai mật khẩu quá {maxAttempts} lần. Vui lòng thử lại sau {lockoutMinutes} phút.",
+                    429,
+                    "TOO_MANY_LOGIN_ATTEMPTS");
+            }
         }
 
         throw new UnauthorizedException("Email hoặc mật khẩu không chính xác.", "INVALID_CREDENTIALS");
@@ -508,4 +599,6 @@ public sealed class AuthService(
     private static string OtpSendCountKey(string type, string email) => $"otp:sends:{type}:{email}";
     private static string LoginFailKey(string email) => $"auth:login:fail:{email}";
     private static string LoginLockKey(string email) => $"auth:login:lock:{email}";
+    private static string LoginScopedFailKey(string email, string ip) => $"auth:login:fail:{email}:{ip}";
+    private static string LoginScopedLockKey(string email, string ip) => $"auth:login:lock:{email}:{ip}";
 }

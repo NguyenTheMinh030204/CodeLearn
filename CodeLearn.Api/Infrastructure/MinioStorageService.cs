@@ -58,24 +58,28 @@ public sealed class MinioStorageService(
         return $"{scheme}://{endpoint}/{bucket}/{objectName}";
     }
 
-    public async Task DeleteFileByUrlAsync(string? fileUrl, CancellationToken ct = default)
+    public Task DeleteFileByUrlAsync(string? fileUrl, CancellationToken ct = default)
+        => DeleteFileByUrlInternalAsync(fileUrl, requiredObjectPrefix: null, ct);
+
+    public Task DeleteFileByUrlAsync(string? fileUrl, string requiredObjectPrefix, CancellationToken ct = default)
+        => DeleteFileByUrlInternalAsync(fileUrl, requiredObjectPrefix, ct);
+
+    private async Task DeleteFileByUrlInternalAsync(
+        string? fileUrl,
+        string? requiredObjectPrefix,
+        CancellationToken ct)
     {
-        if (string.IsNullOrWhiteSpace(fileUrl) || !Uri.TryCreate(fileUrl, UriKind.Absolute, out var uri))
-        {
-            return;
-        }
-
         var bucket = configuration["MinIO:BucketName"] ?? "codelearn-media";
-        var bucketPrefix = $"/{bucket}/";
-        var path = uri.AbsolutePath;
-        var idx = path.IndexOf(bucketPrefix, StringComparison.Ordinal);
-        if (idx < 0)
-        {
-            return;
-        }
+        var endpoint = configuration["MinIO:Endpoint"] ?? "localhost:9000";
+        var publicBaseUrl = configuration["MinIO:PublicBaseUrl"];
 
-        var objectName = Uri.UnescapeDataString(path[(idx + bucketPrefix.Length)..]);
-        if (string.IsNullOrWhiteSpace(objectName))
+        if (!StorageUrlHelper.TryExtractOwnedObjectName(
+                fileUrl,
+                bucket,
+                endpoint,
+                publicBaseUrl,
+                requiredObjectPrefix,
+                out var objectName))
         {
             return;
         }

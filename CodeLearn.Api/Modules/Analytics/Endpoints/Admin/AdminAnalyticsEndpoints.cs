@@ -1,5 +1,6 @@
 using CodeLearn.Analytics.DTOs.Admin;
 using CodeLearn.Analytics.Services.Admin;
+using Microsoft.AspNetCore.Mvc;
 
 namespace CodeLearn.Api.Modules.Analytics.Endpoints.Admin;
 
@@ -61,6 +62,7 @@ public static class AdminAnalyticsEndpoints
             return Results.Ok(updated);
         })
         .DisableAntiforgery()
+        .WithMetadata(new RequestSizeLimitAttribute(3 * 1024 * 1024))
         .Produces<AdminBadgeDto>(StatusCodes.Status200OK)
         .ProducesProblem(StatusCodes.Status400BadRequest)
         .ProducesProblem(StatusCodes.Status404NotFound);

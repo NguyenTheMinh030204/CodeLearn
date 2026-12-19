@@ -8,6 +8,7 @@ public interface ITokenService
     string GenerateRefreshToken();
     string HashToken(string rawToken);
     string RefreshKey(string tokenHash);
+    string RotatedRefreshKey(string tokenHash);
     Task StoreSessionAsync(User user, string sessionId, string refreshToken, TimeSpan ttl);
     Task<bool> IsSessionValidAsync(Guid userId, string sessionId);
     Task RevokeSessionAsync(Guid userId, string? refreshToken = null);

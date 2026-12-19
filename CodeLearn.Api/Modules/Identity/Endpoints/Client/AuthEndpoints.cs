@@ -48,8 +48,8 @@ public static class AuthEndpoints
         .ProducesProblem(StatusCodes.Status409Conflict)
         .ProducesProblem(StatusCodes.Status429TooManyRequests);
 
-        group.MapPost("/login", async (LoginRequest req, IAuthService authService, CancellationToken ct) =>
-            Results.Ok(await authService.LoginAsync(req, ct)))
+        group.MapPost("/login", async (HttpContext httpContext, LoginRequest req, IAuthService authService, CancellationToken ct) =>
+            Results.Ok(await authService.LoginAsync(req, httpContext.Connection.RemoteIpAddress?.ToString(), ct)))
         .RequireRateLimiting("auth-sensitive")
         .Produces<LoginResponse>(StatusCodes.Status200OK)
         .ProducesProblem(StatusCodes.Status400BadRequest)

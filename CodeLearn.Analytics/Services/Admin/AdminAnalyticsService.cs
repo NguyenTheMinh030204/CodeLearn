@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using CodeLearn.Analytics.Data;
 using CodeLearn.Analytics.DTOs.Admin;
 using CodeLearn.Analytics.Entities;
@@ -11,20 +12,15 @@ public sealed class AdminAnalyticsService(
     IAnalyticsDbContext db,
     IStorageService storage) : IAdminAnalyticsService
 {
+    private const long MaxBadgeIconSizeBytes = 2 * 1024 * 1024;
+    private static readonly Regex BadgeCodeRegex = new("^[A-Z0-9_-]{1,50}$", RegexOptions.Compiled);
+
     private static readonly HashSet<string> AllowedCriteriaTypes = new(StringComparer.Ordinal)
     {
         "SolvedCount",
         "TotalPoints",
         "LessonsCompleted",
         "CoursesCompleted"
-    };
-
-    private static readonly HashSet<string> AllowedImageExtensions = new(StringComparer.OrdinalIgnoreCase)
-    {
-        ".jpg",
-        ".jpeg",
-        ".png",
-        ".webp"
     };
 
     public Task<AdminDashboardDto> GetDashboardAsync(CancellationToken ct = default)
@@ -57,7 +53,7 @@ public sealed class AdminAnalyticsService(
 
     public async Task<AdminBadgeDto> CreateBadgeAsync(UpsertBadgeRequest req, CancellationToken ct = default)
     {
-        var (code, name, description, criteriaType) = ValidateBadgeRequest(req);
+        var (code, name, description, iconUrl, criteriaType) = ValidateBadgeRequest(req);
 
         if (await db.Badges.AnyAsync(b => b.Code == code, ct))
         {
@@ -69,7 +65,7 @@ public sealed class AdminAnalyticsService(
             Code = code,
             Name = name,
             Description = description,
-            IconUrl = string.IsNullOrWhiteSpace(req.IconUrl) ? null : req.IconUrl.Trim(),
+            IconUrl = iconUrl,
             CriteriaType = criteriaType,
             CriteriaThreshold = req.CriteriaThreshold
         };
@@ -96,7 +92,7 @@ public sealed class AdminAnalyticsService(
         var badge = await db.Badges.FirstOrDefaultAsync(b => b.Id == badgeId, ct)
             ?? throw new NotFoundException("Không tìm thấy huy hiệu.", "BADGE_NOT_FOUND");
 
-        var (code, name, description, criteriaType) = ValidateBadgeRequest(req);
+        var (code, name, description, iconUrl, criteriaType) = ValidateBadgeRequest(req);
 
         if (code != badge.Code && await db.Badges.AnyAsync(b => b.Code == code && b.Id != badgeId, ct))
         {
@@ -106,7 +102,7 @@ public sealed class AdminAnalyticsService(
         badge.Code = code;
         badge.Name = name;
         badge.Description = description;
-        badge.IconUrl = string.IsNullOrWhiteSpace(req.IconUrl) ? null : req.IconUrl.Trim();
+        badge.IconUrl = iconUrl;
         badge.CriteriaType = criteriaType;
         badge.CriteriaThreshold = req.CriteriaThreshold;
 
@@ -136,22 +132,38 @@ public sealed class AdminAnalyticsService(
         var badge = await db.Badges.FirstOrDefaultAsync(b => b.Id == badgeId, ct)
             ?? throw new NotFoundException("Không tìm thấy huy hiệu.", "BADGE_NOT_FOUND");
 
-        if (fileSizeBytes <= 0 || fileSizeBytes > 2 * 1024 * 1024)
-        {
-            throw new AppException("Kích thước ảnh icon tối đa 2MB.", 400, "VALIDATION_ERROR");
-        }
+        var validatedImage = await ImageUploadValidator.ValidateAsync(
+            fileStream,
+            fileName,
+            fileSizeBytes,
+            MaxBadgeIconSizeBytes,
+            "Kích thước ảnh icon tối đa 2MB.",
+            sizeErrorCode: "VALIDATION_ERROR",
+            typeErrorCode: "VALIDATION_ERROR",
+            ct: ct);
 
-        var ext = Path.GetExtension(fileName);
-        if (string.IsNullOrWhiteSpace(ext) || !AllowedImageExtensions.Contains(ext))
-        {
-            throw new AppException("Chỉ hỗ trợ ảnh định dạng .jpg, .jpeg, .png, .webp.", 400, "VALIDATION_ERROR");
-        }
-
-        var objectKey = $"badges/{badge.Code.ToLowerInvariant()}-{DateTimeOffset.UtcNow.ToUnixTimeSeconds()}{ext.ToLowerInvariant()}";
-        var url = await storage.UploadFileAsync(fileStream, objectKey, contentType, fileSizeBytes, ct);
+        var safePrefixSegment = BadgeCodeRegex.IsMatch(badge.Code)
+            ? badge.Code.ToLowerInvariant()
+            : badge.Id.ToString("N");
+        var ownedPrefix = $"badges/{safePrefixSegment}-";
+        var oldIconUrl = badge.IconUrl;
+        var objectKey = $"{ownedPrefix}{DateTimeOffset.UtcNow.ToUnixTimeSeconds()}{validatedImage.Extension}";
+        var url = await storage.UploadFileAsync(fileStream, objectKey, validatedImage.CanonicalContentType, fileSizeBytes, ct);
 
         badge.IconUrl = url;
         await db.SaveChangesAsync(ct);
+
+        if (!string.IsNullOrWhiteSpace(oldIconUrl) && oldIconUrl != url)
+        {
+            try
+            {
+                await storage.DeleteFileByUrlAsync(oldIconUrl, ownedPrefix, ct);
+            }
+            catch
+            {
+                // Best-effort cleanup of the previous badge icon after DB persistence succeeds.
+            }
+        }
 
         var earnedCount = await db.UserBadges.AsNoTracking().CountAsync(ub => ub.BadgeId == badgeId, ct);
 
@@ -175,16 +187,16 @@ public sealed class AdminAnalyticsService(
         await db.SaveChangesAsync(ct);
     }
 
-    private static (string Code, string Name, string Description, string CriteriaType) ValidateBadgeRequest(UpsertBadgeRequest req)
+    private static (string Code, string Name, string Description, string? IconUrl, string CriteriaType) ValidateBadgeRequest(UpsertBadgeRequest req)
     {
         var code = (req.Code ?? string.Empty).Trim().ToUpperInvariant().Replace(' ', '_');
         var name = (req.Name ?? string.Empty).Trim();
         var description = (req.Description ?? string.Empty).Trim();
         var criteriaType = (req.CriteriaType ?? string.Empty).Trim();
 
-        if (string.IsNullOrWhiteSpace(code) || code.Length > 50)
+        if (!BadgeCodeRegex.IsMatch(code))
         {
-            throw new AppException("Mã huy hiệu phải từ 1 đến 50 ký tự.", 400, "VALIDATION_ERROR");
+            throw new AppException("Mã huy hiệu phải từ 1 đến 50 ký tự và chỉ gồm chữ cái A-Z, chữ số, gạch dưới hoặc gạch nối.", 400, "VALIDATION_ERROR");
         }
         if (string.IsNullOrWhiteSpace(name) || name.Length > 100)
         {
@@ -202,6 +214,19 @@ public sealed class AdminAnalyticsService(
             throw new AppException("Ngưỡng mở khóa huy hiệu phải lớn hơn hoặc bằng 1.", 400, "VALIDATION_ERROR");
         }
 
-        return (code, name, description, criteriaType);
+        string? validatedIconUrl = null;
+        if (!string.IsNullOrWhiteSpace(req.IconUrl))
+        {
+            var trimmedIconUrl = req.IconUrl.Trim();
+            if (!Uri.TryCreate(trimmedIconUrl, UriKind.Absolute, out var uri) ||
+                (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
+            {
+                throw new AppException("IconUrl phải là URL http hoặc https hợp lệ.", 400, "VALIDATION_ERROR");
+            }
+
+            validatedIconUrl = trimmedIconUrl;
+        }
+
+        return (code, name, description, validatedIconUrl, criteriaType);
     }
 }
