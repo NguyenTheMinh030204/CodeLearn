@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Threading.Channels;
 using CodeLearn.Judge.Data;
 using CodeLearn.Judge.DTOs.Admin;
@@ -7,6 +8,8 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
+using Npgsql;
 
 namespace CodeLearn.Judge.Services.Judge;
 
@@ -14,15 +17,52 @@ public sealed class JudgeQueueService(
     IServiceScopeFactory scopeFactory,
     IJudgeHubNotifier hubNotifier,
     INotificationDispatcher notificationDispatcher,
+    IOptions<Judge0Options> options,
     ILogger<JudgeQueueService> logger) : BackgroundService, IJudgeSubmissionQueue
 {
-    private readonly Channel<Guid> _channel = Channel.CreateUnbounded<Guid>(
-        new UnboundedChannelOptions { SingleReader = true });
+    private const int QueueCapacity = 2000;
+    private const string GenericSystemErrorMessage = "Hệ thống chấm bài gặp sự cố tạm thời. Vui lòng thử lại sau.";
 
-    public ValueTask EnqueueAsync(Guid submissionId, CancellationToken ct = default)
-        => _channel.Writer.WriteAsync(submissionId, ct);
+    private readonly Channel<Guid> _channel = Channel.CreateBounded<Guid>(
+        new BoundedChannelOptions(QueueCapacity)
+        {
+            FullMode = BoundedChannelFullMode.Wait,
+            SingleReader = false
+        });
+
+    private readonly ConcurrentDictionary<Guid, byte> _enqueuedIds = new();
+
+    public async ValueTask EnqueueAsync(Guid submissionId, CancellationToken ct = default)
+    {
+        if (!_enqueuedIds.TryAdd(submissionId, 0))
+        {
+            return;
+        }
+
+        try
+        {
+            await _channel.Writer.WriteAsync(submissionId, ct);
+        }
+        catch
+        {
+            _enqueuedIds.TryRemove(submissionId, out _);
+            throw;
+        }
+    }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    {
+        await RecoverPendingSubmissionsAsync(stoppingToken);
+
+        var workerCount = Math.Clamp(options.Value.MaxConcurrentWorkers, 1, 16);
+        var workers = Enumerable.Range(0, workerCount)
+            .Select(_ => RunWorkerAsync(stoppingToken))
+            .ToArray();
+
+        await Task.WhenAll(workers);
+    }
+
+    private async Task RunWorkerAsync(CancellationToken stoppingToken)
     {
         await foreach (var submissionId in _channel.Reader.ReadAllAsync(stoppingToken))
         {
@@ -32,13 +72,86 @@ public sealed class JudgeQueueService(
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {
+                await ResetRunningSubmissionToPendingAsync(submissionId);
                 break;
             }
             catch (Exception ex)
             {
                 logger.LogError(ex, "Lỗi không mong muốn khi chấm bài {SubmissionId}.", submissionId);
-                await MarkSystemErrorAsync(submissionId, ex.Message, CancellationToken.None);
+                await MarkSystemErrorAsync(submissionId, GenericSystemErrorMessage, CancellationToken.None);
             }
+            finally
+            {
+                _enqueuedIds.TryRemove(submissionId, out _);
+            }
+        }
+    }
+
+    private async Task RecoverPendingSubmissionsAsync(CancellationToken ct)
+    {
+        try
+        {
+            using var scope = scopeFactory.CreateScope();
+            var db = scope.ServiceProvider.GetRequiredService<IJudgeDbContext>();
+
+            var unfinished = await db.Submissions
+                .Where(s => s.Status == "Pending" || s.Status == "Running")
+                .OrderBy(s => s.SubmittedAt)
+                .ToListAsync(ct);
+
+            if (unfinished.Count == 0)
+            {
+                return;
+            }
+
+            var hasReset = false;
+            foreach (var sub in unfinished)
+            {
+                if (sub.Status == "Running")
+                {
+                    sub.Status = "Pending";
+                    hasReset = true;
+                }
+            }
+
+            if (hasReset)
+            {
+                await db.SaveChangesAsync(ct);
+            }
+
+            foreach (var sub in unfinished)
+            {
+                await EnqueueAsync(sub.Id, ct);
+            }
+
+            logger.LogInformation("Đã phục hồi {Count} bài nộp đang chờ chấm vào hàng đợi.", unfinished.Count);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            // Ứng dụng đang tắt giữa lúc phục hồi hàng đợi.
+        }
+        catch (Exception ex)
+        {
+            logger.LogError(ex, "Không thể phục hồi các bài nộp Pending/Running khi khởi động.");
+        }
+    }
+
+    private async Task ResetRunningSubmissionToPendingAsync(Guid submissionId)
+    {
+        try
+        {
+            using var scope = scopeFactory.CreateScope();
+            var db = scope.ServiceProvider.GetRequiredService<IJudgeDbContext>();
+            var submission = await db.Submissions.FirstOrDefaultAsync(s => s.Id == submissionId, CancellationToken.None);
+            if (submission is not null && submission.Status == "Running" && submission.JudgedAt is null)
+            {
+                submission.Status = "Pending";
+                await db.SaveChangesAsync(CancellationToken.None);
+            }
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "Không thể đặt lại trạng thái Pending cho bài nộp {SubmissionId} khi tắt dịch vụ.", submissionId);
         }
     }
 
@@ -115,15 +228,20 @@ public sealed class JudgeQueueService(
                         submission.Problem.MemoryLimitKb),
                     ct);
             }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
+            }
             catch (Exception ex)
             {
+                logger.LogWarning(ex, "Lỗi gọi Judge0 khi chấm bài {SubmissionId}, test case {TestCaseId}.", submissionId, tc.Id);
                 execResult = new Judge0ExecutionResult(
                     null,
                     "System Error",
                     string.Empty,
-                    ex.Message,
                     null,
-                    ex.Message,
+                    null,
+                    GenericSystemErrorMessage,
                     0,
                     0);
             }
@@ -138,7 +256,7 @@ public sealed class JudgeQueueService(
             }
             else if (firstError is null)
             {
-                firstError = execResult.Stderr ?? execResult.Message;
+                firstError = BuildSafeErrorMessage(tc.IsSample, execResult.Status, execResult.Stderr, execResult.Message);
             }
 
             results.Add(new SubmissionTestResult
@@ -179,6 +297,8 @@ public sealed class JudgeQueueService(
         var isFirstSolve = false;
         IReadOnlyList<UnlockedBadgeDto> unlockedBadges = [];
 
+        await db.SaveChangesAsync(ct);
+
         if (finalStatus == "Accepted")
         {
             var alreadySolved = await db.UserSolvedProblems
@@ -186,8 +306,7 @@ public sealed class JudgeQueueService(
 
             if (!alreadySolved)
             {
-                isFirstSolve = true;
-                pointsAwarded = submission.Problem.LessonId is null && !submission.IsOvertime
+                var candidatePoints = submission.Problem.LessonId is null && !submission.IsOvertime
                     ? GetDifficultyPoints(submission.Problem.Difficulty)
                     : 0;
 
@@ -197,13 +316,24 @@ public sealed class JudgeQueueService(
                     ProblemId = submission.ProblemId,
                     FirstAcceptedSubmissionId = submission.Id,
                     IsOvertime = submission.IsOvertime,
-                    PointsAwarded = pointsAwarded,
+                    PointsAwarded = candidatePoints,
                     SolvedAt = judgedAt
                 });
+
+                try
+                {
+                    await db.SaveChangesAsync(ct);
+                    isFirstSolve = true;
+                    pointsAwarded = candidatePoints;
+                }
+                catch (DbUpdateException ex) when (ex.InnerException is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation })
+                {
+                    // Worker khác đã ghi nhận lần giải đúng đầu tiên cho cặp (UserId, ProblemId) này.
+                    isFirstSolve = false;
+                    pointsAwarded = 0;
+                }
             }
         }
-
-        await db.SaveChangesAsync(ct);
 
         if (finalStatus == "Accepted")
         {
@@ -376,6 +506,28 @@ public sealed class JudgeQueueService(
         parts.Add(sourceCode.Trim());
 
         return (string.Join("\n", parts), string.Empty);
+    }
+
+    // Theo BR-18: không trả stderr hoặc thông báo lỗi từ test ẩn ra cho học viên.
+    internal static string? BuildSafeErrorMessage(
+        bool isSample,
+        string status,
+        string? stderr,
+        string? message)
+    {
+        if (isSample)
+        {
+            return stderr ?? message;
+        }
+
+        return status switch
+        {
+            "Time Limit Exceeded" => "Vượt quá giới hạn thời gian tại test case ẩn.",
+            "Memory Limit Exceeded" => "Vượt quá giới hạn bộ nhớ tại test case ẩn.",
+            "System Error" => GenericSystemErrorMessage,
+            "Wrong Answer" => null,
+            _ => "Lỗi thực thi tại test case ẩn."
+        };
     }
 
     private static string DetermineOverallStatus(IReadOnlyList<SubmissionTestResult> results)

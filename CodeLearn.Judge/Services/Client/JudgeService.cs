@@ -6,6 +6,7 @@ using CodeLearn.Judge.Services.Judge;
 using CodeLearn.Shared.Exceptions;
 using CodeLearn.Shared.Models;
 using Microsoft.EntityFrameworkCore;
+using Npgsql;
 
 namespace CodeLearn.Judge.Services.Client;
 
@@ -14,6 +15,9 @@ public sealed class JudgeService(
     IJudge0Client judge0Client,
     IJudgeSubmissionQueue submissionQueue) : IJudgeService
 {
+    private const int MaxSourceCodeLength = 64 * 1024;
+    private const int MaxCustomInputLength = 64 * 1024;
+
     public async Task<IReadOnlyList<ProgrammingLanguageDto>> GetActiveLanguagesAsync(CancellationToken ct = default)
     {
         return await db.ProgrammingLanguages
@@ -167,7 +171,7 @@ public sealed class JudgeService(
                 .FirstOrDefaultAsync(p => (p.Slug == lowered || p.Code.ToLower() == lowered) && p.IsPublished, ct);
         }
 
-        if (problem is null)
+        if (problem is null || await IsLockedByUpcomingContestAsync(problem.Id, DateTimeOffset.UtcNow, ct))
         {
             throw new NotFoundException("Không tìm thấy bài tập lập trình.", "PROBLEM_NOT_FOUND");
         }
@@ -292,7 +296,25 @@ public sealed class JudgeService(
         };
 
         db.ProblemAttempts.Add(attempt);
-        await db.SaveChangesAsync(ct);
+        try
+        {
+            await db.SaveChangesAsync(ct);
+        }
+        catch (DbUpdateException ex) when (ex.InnerException is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation })
+        {
+            var concurrent = await db.ProblemAttempts
+                .AsNoTracking()
+                .FirstOrDefaultAsync(a => a.UserId == userId && a.ProblemId == problemId, ct);
+            if (concurrent is not null)
+            {
+                return new ProblemAttemptDto(
+                    concurrent.ProblemId,
+                    concurrent.StartedAt,
+                    concurrent.DeadlineAt,
+                    DateTimeOffset.UtcNow > concurrent.DeadlineAt);
+            }
+            throw;
+        }
 
         return new ProblemAttemptDto(attempt.ProblemId, attempt.StartedAt, attempt.DeadlineAt, false);
     }
@@ -305,6 +327,16 @@ public sealed class JudgeService(
         if (string.IsNullOrWhiteSpace(request.SourceCode))
         {
             throw new AppException("Mã nguồn không được để trống.", 400, "VALIDATION_ERROR");
+        }
+
+        if (request.SourceCode.Length > MaxSourceCodeLength)
+        {
+            throw new AppException("Mã nguồn vượt quá giới hạn tối đa 64 KB.", 400, "PAYLOAD_TOO_LARGE");
+        }
+
+        if (request.CustomInput is not null && request.CustomInput.Length > MaxCustomInputLength)
+        {
+            throw new AppException("Dữ liệu đầu vào tùy chỉnh vượt quá giới hạn tối đa 64 KB.", 400, "PAYLOAD_TOO_LARGE");
         }
 
         var (problem, language) = await ValidateProblemAndLanguageAsync(request.ProblemId, request.LanguageId, ct);
@@ -428,6 +460,11 @@ public sealed class JudgeService(
             throw new AppException("Vui lòng nhập mã nguồn trước khi nộp bài.", 400, "VALIDATION_ERROR");
         }
 
+        if (request.SourceCode.Length > MaxSourceCodeLength)
+        {
+            throw new AppException("Mã nguồn vượt quá giới hạn tối đa 64 KB.", 400, "PAYLOAD_TOO_LARGE");
+        }
+
         var (problem, language) = await ValidateProblemAndLanguageAsync(request.ProblemId, request.LanguageId, ct);
         var now = DateTimeOffset.UtcNow;
 
@@ -486,7 +523,15 @@ public sealed class JudgeService(
         };
 
         db.Submissions.Add(submission);
-        await db.SaveChangesAsync(ct);
+        try
+        {
+            await db.SaveChangesAsync(ct);
+        }
+        catch (DbUpdateException ex) when (ex.InnerException is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation })
+        {
+            submission.Code = GenerateSubmissionCode(now);
+            await db.SaveChangesAsync(ct);
+        }
 
         await submissionQueue.EnqueueAsync(submission.Id, ct);
 
@@ -637,6 +682,19 @@ public sealed class JudgeService(
             .FirstOrDefaultAsync(p => p.Id == problemId && p.IsPublished, ct)
             ?? throw new NotFoundException("Không tìm thấy bài tập lập trình.", "PROBLEM_NOT_FOUND");
 
+        if (await IsLockedByUpcomingContestAsync(problem.Id, DateTimeOffset.UtcNow, ct))
+        {
+            throw new NotFoundException("Không tìm thấy bài tập lập trình.", "PROBLEM_NOT_FOUND");
+        }
+
+        if (string.Equals(problem.ProblemType, "FrontendUI", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new AppException(
+                "Bài tập giao diện FrontendUI không hỗ trợ chấm qua Judge0.",
+                400,
+                "UNSUPPORTED_PROBLEM_TYPE");
+        }
+
         var problemLang = await db.ProblemLanguages
             .AsNoTracking()
             .Include(pl => pl.Language)
@@ -702,9 +760,24 @@ public sealed class JudgeService(
         return DateTimeOffset.UtcNow > attempt.DeadlineAt;
     }
 
-    private static string GenerateSubmissionCode(DateTimeOffset now)
+    private async Task<bool> IsLockedByUpcomingContestAsync(
+        Guid problemId,
+        DateTimeOffset now,
+        CancellationToken ct)
     {
-        var suffix = Convert.ToHexString(RandomNumberGenerator.GetBytes(2));
+        var linkedContests = await db.ContestProblems
+            .AsNoTracking()
+            .Where(cp => cp.ProblemId == problemId && cp.Contest.IsPublished)
+            .Select(cp => cp.Contest.StartAt)
+            .ToListAsync(ct);
+
+        // Ẩn bài tập chỉ thuộc các kỳ thi sắp diễn ra cho đến giờ bắt đầu.
+        return linkedContests.Count > 0 && linkedContests.All(startAt => startAt > now);
+    }
+
+    internal static string GenerateSubmissionCode(DateTimeOffset now)
+    {
+        var suffix = Convert.ToHexString(RandomNumberGenerator.GetBytes(4));
         return $"SUB-{now:yyMM}-{suffix}";
     }
 }

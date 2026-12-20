@@ -5,6 +5,7 @@ using CodeLearn.Analytics.Entities;
 using CodeLearn.Shared.Exceptions;
 using CodeLearn.Shared.Storage;
 using Microsoft.EntityFrameworkCore;
+using Npgsql;
 
 namespace CodeLearn.Analytics.Services.Admin;
 
@@ -71,7 +72,14 @@ public sealed class AdminAnalyticsService(
         };
 
         db.Badges.Add(badge);
-        await db.SaveChangesAsync(ct);
+        try
+        {
+            await db.SaveChangesAsync(ct);
+        }
+        catch (DbUpdateException ex) when (ex.InnerException is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation })
+        {
+            throw new ConflictException($"Mã huy hiệu \"{code}\" đã tồn tại.", "BADGE_CODE_EXISTS");
+        }
 
         return new AdminBadgeDto(
             badge.Id,
@@ -106,7 +114,14 @@ public sealed class AdminAnalyticsService(
         badge.CriteriaType = criteriaType;
         badge.CriteriaThreshold = req.CriteriaThreshold;
 
-        await db.SaveChangesAsync(ct);
+        try
+        {
+            await db.SaveChangesAsync(ct);
+        }
+        catch (DbUpdateException ex) when (ex.InnerException is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation })
+        {
+            throw new ConflictException($"Mã huy hiệu \"{code}\" đã tồn tại.", "BADGE_CODE_EXISTS");
+        }
 
         var earnedCount = await db.UserBadges.AsNoTracking().CountAsync(ub => ub.BadgeId == badgeId, ct);
 
@@ -161,7 +176,7 @@ public sealed class AdminAnalyticsService(
             }
             catch
             {
-                // Best-effort cleanup of the previous badge icon after DB persistence succeeds.
+                // Xóa icon cũ nếu được, lỗi thì bỏ qua vì DB đã lưu URL mới.
             }
         }
 

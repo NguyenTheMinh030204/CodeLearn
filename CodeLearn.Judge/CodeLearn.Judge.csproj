@@ -17,4 +17,8 @@
     <ProjectReference Include="..\CodeLearn.Shared\CodeLearn.Shared.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <InternalsVisibleTo Include="CodeLearn.UnitTests" />
+  </ItemGroup>
+
 </Project>

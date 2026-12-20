@@ -71,7 +71,7 @@ public sealed class ContestService(
         }
         catch (DbUpdateException ex) when (ex.InnerException is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation })
         {
-            // Concurrent registration already succeeded.
+            // Request đăng ký song song khác đã ghi thành công trước đó.
             return;
         }
 
@@ -117,27 +117,34 @@ public sealed class ContestService(
             .FirstOrDefaultAsync(ct)
             ?? throw new NotFoundException("Không tìm thấy kỳ thi.", "CONTEST_NOT_FOUND");
 
+        var now = DateTimeOffset.UtcNow;
+        var visibleProblems = now < contest.StartAt
+            ? new List<ContestProblemItemDto>()
+            : contest.Problems;
+
         var participantIds = await db.ContestParticipants
             .AsNoTracking()
             .Where(p => p.ContestId == contestId)
             .Select(p => p.UserId)
             .ToListAsync(ct);
 
-        var submissions = await db.Submissions
-            .AsNoTracking()
-            .Where(s =>
-                s.ContestId == contestId &&
-                s.SubmittedAt >= contest.StartAt &&
-                s.SubmittedAt <= contest.EndAt)
-            .OrderBy(s => s.SubmittedAt)
-            .Select(s => new
-            {
-                s.UserId,
-                s.ProblemId,
-                s.Status,
-                s.SubmittedAt
-            })
-            .ToListAsync(ct);
+        var submissions = now < contest.StartAt
+            ? []
+            : await db.Submissions
+                .AsNoTracking()
+                .Where(s =>
+                    s.ContestId == contestId &&
+                    s.SubmittedAt >= contest.StartAt &&
+                    s.SubmittedAt <= contest.EndAt)
+                .OrderBy(s => s.SubmittedAt)
+                .Select(s => new
+                {
+                    s.UserId,
+                    s.ProblemId,
+                    s.Status,
+                    s.SubmittedAt
+                })
+                .ToListAsync(ct);
 
         var allUserIds = participantIds
             .Concat(submissions.Select(s => s.UserId))
@@ -150,13 +157,7 @@ public sealed class ContestService(
             .GroupBy(s => s.UserId)
             .ToDictionary(g => g.Key, g => g.ToList());
 
-        var rawRows = new List<(
-            Guid UserId,
-            string FullName,
-            int SolvedCount,
-            int TotalPenalty,
-            int LastAcMinutes,
-            List<ContestStandingProblemCellDto> Cells)>(allUserIds.Count);
+        var rawRows = new List<RawStandingRow>(allUserIds.Count);
 
         foreach (var uid in allUserIds)
         {
@@ -164,9 +165,9 @@ public sealed class ContestService(
             var solvedCount = 0;
             var totalPenalty = 0;
             var lastAcMinutes = 0;
-            var cells = new List<ContestStandingProblemCellDto>(contest.Problems.Count);
+            var cells = new List<ContestStandingProblemCellDto>(visibleProblems.Count);
 
-            foreach (var p in contest.Problems)
+            foreach (var p in visibleProblems)
             {
                 var pSubs = userSubs?.Where(s => s.ProblemId == p.ProblemId).ToList();
                 if (pSubs is null || pSubs.Count == 0)
@@ -216,33 +217,20 @@ public sealed class ContestService(
                 ? summary.FullName
                 : "Học viên";
 
-            rawRows.Add((uid, fullName, solvedCount, totalPenalty, lastAcMinutes, cells));
+            rawRows.Add(new RawStandingRow(uid, fullName, solvedCount, totalPenalty, lastAcMinutes, cells));
         }
 
-        var ordered = rawRows
-            .OrderByDescending(r => r.SolvedCount)
-            .ThenBy(r => r.TotalPenalty)
-            .ThenBy(r => r.LastAcMinutes)
-            .ThenBy(r => r.FullName, StringComparer.OrdinalIgnoreCase)
-            .Select((r, idx) => new ContestStandingRowDto(
-                idx + 1,
-                r.UserId,
-                r.FullName,
-                r.SolvedCount,
-                r.TotalPenalty,
-                currentUserId.HasValue && r.UserId == currentUserId.Value,
-                r.Cells))
-            .ToList();
+        var ordered = RankStandings(rawRows, currentUserId);
 
         return new ContestStandingsDto(
             contest.Id,
             contest.Code,
             contest.Title,
-            ComputeStatus(contest.StartAt, contest.EndAt, DateTimeOffset.UtcNow),
+            ComputeStatus(contest.StartAt, contest.EndAt, now),
             contest.PenaltyMinutes,
             contest.StartAt,
             contest.EndAt,
-            contest.Problems,
+            visibleProblems,
             ordered);
     }
 
@@ -306,13 +294,55 @@ public sealed class ContestService(
             ?? throw new NotFoundException("Không tìm thấy kỳ thi.", "CONTEST_NOT_FOUND");
 
         var (title, description, penaltyMinutes, orderedProblems) = await ValidateRequestAsync(request, ct);
+        var requestedStartAt = request.StartAt.ToUniversalTime();
+        var requestedEndAt = request.EndAt.ToUniversalTime();
+        var now = DateTimeOffset.UtcNow;
+
+        if (now >= contest.StartAt)
+        {
+            var existingProblems = await db.ContestProblems
+                .AsNoTracking()
+                .Where(cp => cp.ContestId == contestId)
+                .OrderBy(cp => cp.OrderIndex)
+                .Select(cp => new { cp.ProblemId, cp.Points })
+                .ToListAsync(ct);
+
+            var problemsChanged = existingProblems.Count != orderedProblems.Count ||
+                existingProblems.Zip(orderedProblems).Any(pair =>
+                    pair.First.ProblemId != pair.Second.ProblemId || pair.First.Points != pair.Second.Points);
+
+            if (requestedStartAt != contest.StartAt ||
+                penaltyMinutes != contest.PenaltyMinutes ||
+                problemsChanged)
+            {
+                throw new ConflictException(
+                    "Kỳ thi đã bắt đầu, không thể thay đổi thời điểm bắt đầu, luật phạt hoặc danh sách bài tập.",
+                    "CONTEST_ALREADY_STARTED");
+            }
+
+            if (now > contest.EndAt && requestedEndAt != contest.EndAt)
+            {
+                throw new ConflictException(
+                    "Kỳ thi đã kết thúc, không thể thay đổi thời điểm kết thúc.",
+                    "CONTEST_ENDED");
+            }
+
+            contest.Title = title;
+            contest.Description = description;
+            contest.EndAt = requestedEndAt;
+            contest.IsPublished = request.IsPublished;
+            await db.SaveChangesAsync(ct);
+
+            var updatedList = await LoadContestsAsync(publishedOnly: false, currentUserId: null, ct, contestId);
+            return updatedList.First();
+        }
 
         await using var tx = await db.Database.BeginTransactionAsync(ct);
 
         contest.Title = title;
         contest.Description = description;
-        contest.StartAt = request.StartAt.ToUniversalTime();
-        contest.EndAt = request.EndAt.ToUniversalTime();
+        contest.StartAt = requestedStartAt;
+        contest.EndAt = requestedEndAt;
         contest.PenaltyMinutes = penaltyMinutes;
         contest.IsPublished = request.IsPublished;
 
@@ -363,7 +393,7 @@ public sealed class ContestService(
                 "CONTEST_HAS_PARTICIPANTS");
         }
 
-        // Re-check atomically inside DELETE to prevent deleting if a participant registers concurrently.
+        // Kiểm tra lại điều kiện không có thí sinh ngay trong lệnh DELETE để tránh race condition.
         var deleted = await db.Contests
             .Where(c =>
                 c.Id == contestId &&
@@ -676,7 +706,7 @@ public sealed class ContestService(
                 .ToListAsync(ct))
                 .ToHashSet();
 
-            var startMap = rows.ToDictionary(r => r.Id, r => r.StartAt);
+            var windowMap = rows.ToDictionary(r => r.Id, r => (r.StartAt, r.EndAt));
             var mySubs = await db.Submissions
                 .AsNoTracking()
                 .Where(s =>
@@ -689,11 +719,16 @@ public sealed class ContestService(
 
             foreach (var grp in mySubs.GroupBy(s => (s.ContestId, s.ProblemId)))
             {
-                var list = grp.ToList();
+                var (startAt, endAt) = windowMap[grp.Key.ContestId];
+                var list = grp.Where(s => s.SubmittedAt >= startAt && s.SubmittedAt <= endAt).ToList();
+                if (list.Count == 0)
+                {
+                    continue;
+                }
+
                 var firstAc = list.FirstOrDefault(s => s.Status == "Accepted");
                 if (firstAc is not null)
                 {
-                    var startAt = startMap[grp.Key.ContestId];
                     var acMinutes = Math.Max(0, (int)Math.Floor((firstAc.SubmittedAt - startAt).TotalMinutes));
                     var wrongBeforeAc = list.Count(s =>
                         s.SubmittedAt < firstAc.SubmittedAt &&
@@ -710,21 +745,24 @@ public sealed class ContestService(
 
         return rows.Select(r =>
         {
-            var problemDtos = r.Problems.Select(p =>
-            {
-                var found = mySubsByContestAndProblem.TryGetValue((r.Id, p.ProblemId), out var stat);
-                return new ContestProblemItemDto(
-                    p.ProblemId,
-                    p.Label,
-                    p.OrderIndex,
-                    p.Points,
-                    p.ProblemCode,
-                    p.ProblemTitle,
-                    p.Difficulty,
-                    found ? stat.Status : "Untouched",
-                    found ? stat.Wrong : 0,
-                    found ? stat.AcMinutes : null);
-            }).ToList();
+            var hideProblems = publishedOnly && now < r.StartAt;
+            var problemDtos = hideProblems
+                ? new List<ContestProblemItemDto>()
+                : r.Problems.Select(p =>
+                {
+                    var found = mySubsByContestAndProblem.TryGetValue((r.Id, p.ProblemId), out var stat);
+                    return new ContestProblemItemDto(
+                        p.ProblemId,
+                        p.Label,
+                        p.OrderIndex,
+                        p.Points,
+                        p.ProblemCode,
+                        p.ProblemTitle,
+                        p.Difficulty,
+                        found ? stat.Status : "Untouched",
+                        found ? stat.Wrong : 0,
+                        found ? stat.AcMinutes : null);
+                }).ToList();
 
             return new ContestSummaryDto(
                 r.Id,
@@ -736,7 +774,7 @@ public sealed class ContestService(
                 r.PenaltyMinutes,
                 r.IsPublished,
                 ComputeStatus(r.StartAt, r.EndAt, now),
-                problemDtos.Count,
+                r.Problems.Count,
                 r.ParticipantCount,
                 registeredContestIds.Contains(r.Id),
                 r.CreatedAt,
@@ -770,6 +808,55 @@ public sealed class ContestService(
         if (now < startAt) return "Upcoming";
         if (now <= endAt) return "Running";
         return "Ended";
+    }
+
+    internal sealed record RawStandingRow(
+        Guid UserId,
+        string FullName,
+        int SolvedCount,
+        int TotalPenalty,
+        int LastAcMinutes,
+        List<ContestStandingProblemCellDto> Cells);
+
+    internal static IReadOnlyList<ContestStandingRowDto> RankStandings(
+        IEnumerable<RawStandingRow> rawRows,
+        Guid? currentUserId)
+    {
+        var sorted = rawRows
+            .OrderByDescending(r => r.SolvedCount)
+            .ThenBy(r => r.TotalPenalty)
+            .ThenBy(r => r.LastAcMinutes)
+            .ThenBy(r => r.FullName, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        var ranked = new List<ContestStandingRowDto>(sorted.Count);
+        var currentRank = 0;
+        RawStandingRow? previous = null;
+
+        for (var i = 0; i < sorted.Count; i++)
+        {
+            var row = sorted[i];
+            if (previous is null ||
+                row.SolvedCount != previous.SolvedCount ||
+                row.TotalPenalty != previous.TotalPenalty ||
+                row.LastAcMinutes != previous.LastAcMinutes)
+            {
+                currentRank = i + 1;
+            }
+
+            ranked.Add(new ContestStandingRowDto(
+                currentRank,
+                row.UserId,
+                row.FullName,
+                row.SolvedCount,
+                row.TotalPenalty,
+                currentUserId.HasValue && row.UserId == currentUserId.Value,
+                row.Cells));
+
+            previous = row;
+        }
+
+        return ranked;
     }
 
     private static string IndexToLabel(int index)

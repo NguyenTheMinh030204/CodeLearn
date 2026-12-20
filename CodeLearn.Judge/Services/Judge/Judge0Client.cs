@@ -14,6 +14,11 @@ public sealed class Judge0Client(
     IOptions<Judge0Options> options,
     ILogger<Judge0Client> logger) : IJudge0Client
 {
+    private const int MinRlimitAsKb = 512000;
+    private const int MaxRlimitAsKb = 4096000;
+    private const int MaxPollAttempts = 30;
+    private const int MaxConsecutivePollErrors = 3;
+
     private readonly Judge0Options _options = options.Value;
 
     public async Task<Judge0ExecutionResult> ExecuteAsync(
@@ -23,14 +28,17 @@ public sealed class Judge0Client(
         var baseUrl = _options.BaseUrl.TrimEnd('/');
         var submitUrl = $"{baseUrl}/submissions?base64_encoded=true&wait=true";
 
+        // Giữ sàn RLIMIT_AS 512 MB để JVM/Node cấp phát vùng nhớ ảo trên cgroup v2,
+        // còn mức RAM thực tế (RSS) sẽ được kiểm tra chặt theo request.MemoryLimitKb trong MapStatus.
+        var effectiveRlimitAsKb = Math.Clamp(Math.Max(request.MemoryLimitKb, MinRlimitAsKb), 16384, MaxRlimitAsKb);
+
         var payload = new Judge0SubmitPayload(
             LanguageId: request.Judge0LanguageId,
             SourceCode: EncodeBase64(request.SourceCode),
             Stdin: EncodeBase64(request.Stdin),
             ExpectedOutput: request.ExpectedOutput is null ? null : EncodeBase64(NormalizeLineEndings(request.ExpectedOutput)),
             CpuTimeLimit: Math.Clamp(request.TimeLimitMs / 1000.0, 0.5, 15.0),
-            // Giới hạn RLIMIT_AS 4096000 KB để JVM/Node.js cấp phát vùng nhớ ảo trên cgroup v2.
-            MemoryLimit: Math.Clamp(Math.Max(request.MemoryLimitKb, 4096000), 16384, 4096000),
+            MemoryLimit: effectiveRlimitAsKb,
             EnablePerProcessAndThreadTimeLimit: true,
             EnablePerProcessAndThreadMemoryLimit: true);
 
@@ -41,10 +49,22 @@ public sealed class Judge0Client(
         };
         ApplyAuthHeader(httpRequest);
 
-        HttpResponseMessage response;
+        Judge0ResponsePayload result;
         try
         {
-            response = await httpClient.SendAsync(httpRequest, ct);
+            using var response = await httpClient.SendAsync(httpRequest, ct);
+            if (!response.IsSuccessStatusCode)
+            {
+                var body = await response.Content.ReadAsStringAsync(ct);
+                logger.LogWarning("Judge0 trả về lỗi HTTP {StatusCode}: {Body}", (int)response.StatusCode, body);
+                throw new AppException(
+                    "Hệ thống chấm bài Judge0 gặp sự cố khi tiếp nhận mã nguồn.",
+                    502,
+                    "JUDGE_GATEWAY_ERROR");
+            }
+
+            result = await response.Content.ReadFromJsonAsync<Judge0ResponsePayload>(cancellationToken: ct)
+                ?? throw new AppException("Phản hồi từ Judge0 không hợp lệ.", 502, "JUDGE_GATEWAY_ERROR");
         }
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
         {
@@ -55,41 +75,54 @@ public sealed class Judge0Client(
                 "JUDGE_SERVICE_UNAVAILABLE");
         }
 
-        if (!response.IsSuccessStatusCode)
-        {
-            var body = await response.Content.ReadAsStringAsync(ct);
-            logger.LogWarning("Judge0 trả về lỗi HTTP {StatusCode}: {Body}", (int)response.StatusCode, body);
-            throw new AppException(
-                "Hệ thống chấm bài Judge0 gặp sự cố khi tiếp nhận mã nguồn.",
-                502,
-                "JUDGE_GATEWAY_ERROR");
-        }
-
-        var result = await response.Content.ReadFromJsonAsync<Judge0ResponsePayload>(cancellationToken: ct)
-            ?? throw new AppException("Phản hồi từ Judge0 không hợp lệ.", 502, "JUDGE_GATEWAY_ERROR");
-
-        // Thăm dò lại khi Judge0 đưa lượt chạy vào hàng đợi thay vì trả kết quả ngay.
+        // Thăm dò lại với thời gian chờ tăng dần (~30s) khi Judge0 đưa bài vào hàng đợi.
         var attempts = 0;
-        while (result.Status?.Id is 1 or 2 && !string.IsNullOrWhiteSpace(result.Token) && attempts < 15)
+        var consecutivePollErrors = 0;
+        while (result.Status?.Id is 1 or 2 && !string.IsNullOrWhiteSpace(result.Token) && attempts < MaxPollAttempts)
         {
             attempts++;
-            await Task.Delay(400, ct);
+            var delayMs = attempts switch
+            {
+                <= 5 => 400,
+                <= 12 => 800,
+                <= 20 => 1200,
+                _ => 1500
+            };
+            await Task.Delay(delayMs, ct);
 
             using var pollReq = new HttpRequestMessage(
                 HttpMethod.Get,
                 $"{baseUrl}/submissions/{result.Token}?base64_encoded=true");
             ApplyAuthHeader(pollReq);
 
-            var pollRes = await httpClient.SendAsync(pollReq, ct);
-            if (!pollRes.IsSuccessStatusCode)
+            try
             {
-                break;
-            }
+                using var pollRes = await httpClient.SendAsync(pollReq, ct);
+                if (!pollRes.IsSuccessStatusCode)
+                {
+                    consecutivePollErrors++;
+                    if (consecutivePollErrors >= MaxConsecutivePollErrors)
+                    {
+                        break;
+                    }
+                    continue;
+                }
 
-            var polled = await pollRes.Content.ReadFromJsonAsync<Judge0ResponsePayload>(cancellationToken: ct);
-            if (polled is not null)
+                consecutivePollErrors = 0;
+                var polled = await pollRes.Content.ReadFromJsonAsync<Judge0ResponsePayload>(cancellationToken: ct);
+                if (polled is not null)
+                {
+                    result = polled;
+                }
+            }
+            catch (HttpRequestException ex)
             {
-                result = polled;
+                consecutivePollErrors++;
+                logger.LogWarning(ex, "Lỗi mạng thoáng qua khi thăm dò kết quả Judge0 (token {Token}, lần {Attempt}).", result.Token, attempts);
+                if (consecutivePollErrors >= MaxConsecutivePollErrors)
+                {
+                    break;
+                }
             }
         }
 
@@ -98,9 +131,9 @@ public sealed class Judge0Client(
         var compileOutput = NullIfEmpty(DecodeBase64(result.CompileOutput));
         var message = NullIfEmpty(DecodeBase64(result.Message));
 
-        var status = MapStatus(result.Status?.Id ?? 13, stdout, request.ExpectedOutput);
         var timeMs = ParseTimeMs(result.Time);
         var memoryKb = result.Memory ?? 0;
+        var status = MapStatus(result.Status?.Id ?? 13, stdout, request.ExpectedOutput, memoryKb, request.MemoryLimitKb);
 
         return new Judge0ExecutionResult(
             result.Token,
@@ -119,10 +152,22 @@ public sealed class Judge0Client(
         using var httpRequest = new HttpRequestMessage(HttpMethod.Get, $"{baseUrl}/languages");
         ApplyAuthHeader(httpRequest);
 
-        HttpResponseMessage response;
+        List<Judge0LanguagePayload> items;
         try
         {
-            response = await httpClient.SendAsync(httpRequest, ct);
+            using var response = await httpClient.SendAsync(httpRequest, ct);
+            if (!response.IsSuccessStatusCode)
+            {
+                var body = await response.Content.ReadAsStringAsync(ct);
+                logger.LogWarning("Judge0 GET /languages trả về HTTP {StatusCode}: {Body}", (int)response.StatusCode, body);
+                throw new AppException(
+                    "Không thể tải danh sách ngôn ngữ từ máy chủ Judge0.",
+                    502,
+                    "JUDGE_GATEWAY_ERROR");
+            }
+
+            items = await response.Content.ReadFromJsonAsync<List<Judge0LanguagePayload>>(cancellationToken: ct)
+                ?? [];
         }
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
         {
@@ -132,19 +177,6 @@ public sealed class Judge0Client(
                 503,
                 "JUDGE_SERVICE_UNAVAILABLE");
         }
-
-        if (!response.IsSuccessStatusCode)
-        {
-            var body = await response.Content.ReadAsStringAsync(ct);
-            logger.LogWarning("Judge0 GET /languages trả về HTTP {StatusCode}: {Body}", (int)response.StatusCode, body);
-            throw new AppException(
-                "Không thể tải danh sách ngôn ngữ từ máy chủ Judge0.",
-                502,
-                "JUDGE_GATEWAY_ERROR");
-        }
-
-        var items = await response.Content.ReadFromJsonAsync<List<Judge0LanguagePayload>>(cancellationToken: ct)
-            ?? [];
 
         return items
             .Where(x => x.Id > 0 && !string.IsNullOrWhiteSpace(x.Name))
@@ -161,8 +193,20 @@ public sealed class Judge0Client(
         }
     }
 
-    private static string MapStatus(int statusId, string actualStdout, string? expectedOutput)
+    internal static string MapStatus(
+        int statusId,
+        string actualStdout,
+        string? expectedOutput,
+        int memoryKb = 0,
+        int memoryLimitKb = 0)
     {
+        if (statusId is 3 or 4 or 7 or 8 or 9 or 10 or 11 or 12 &&
+            memoryLimitKb > 0 &&
+            memoryKb > memoryLimitKb)
+        {
+            return "Memory Limit Exceeded";
+        }
+
         return statusId switch
         {
             3 => expectedOutput is null || OutputsMatch(actualStdout, expectedOutput)

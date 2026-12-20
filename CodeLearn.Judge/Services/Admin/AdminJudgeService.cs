@@ -6,6 +6,7 @@ using CodeLearn.Judge.Services.Judge;
 using CodeLearn.Shared.Exceptions;
 using CodeLearn.Shared.Models;
 using Microsoft.EntityFrameworkCore;
+using Npgsql;
 
 namespace CodeLearn.Judge.Services.Admin;
 
@@ -36,7 +37,7 @@ public sealed class AdminJudgeService(IJudgeDbContext db, IJudge0Client judge0Cl
             query = query.Where(p => p.Difficulty == diff);
         }
 
-        var problems = await query.OrderByDescending(p => p.CreatedAt).ToListAsync(ct);
+        var problems = await query.OrderByDescending(p => p.CreatedAt).Take(500).ToListAsync(ct);
         var problemIds = problems.Select(p => p.Id).ToList();
 
         var categoryNames = await db.GetCategoryNamesAsync(
@@ -172,9 +173,24 @@ public sealed class AdminJudgeService(IJudgeDbContext db, IJudge0Client judge0Cl
         };
 
         db.Problems.Add(problem);
-        await db.SaveChangesAsync(ct);
+        await using var tx = db.Database is not null && db.Database.CurrentTransaction is null
+            ? await db.Database.BeginTransactionAsync(ct)
+            : null;
 
-        await SyncProblemLanguagesAsync(problem.Id, languageIds, req.StarterCodes, ct);
+        try
+        {
+            await db.SaveChangesAsync(ct);
+            await SyncProblemLanguagesAsync(problem.Id, languageIds, req.StarterCodes, ct);
+
+            if (tx is not null)
+            {
+                await tx.CommitAsync(ct);
+            }
+        }
+        catch (DbUpdateException ex) when (ex.InnerException is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation })
+        {
+            throw new ConflictException($"Mã hoặc đường dẫn bài tập \"{problem.Code}\" đã tồn tại.", "PROBLEM_CODE_EXISTS");
+        }
 
         return await BuildAdminProblemDtoAsync(problem.Id, ct);
     }
@@ -307,9 +323,24 @@ public sealed class AdminJudgeService(IJudgeDbContext db, IJudge0Client judge0Cl
         }
         problem.IsPublished = req.IsPublished;
 
-        await db.SaveChangesAsync(ct);
+        await using var tx = db.Database is not null && db.Database.CurrentTransaction is null
+            ? await db.Database.BeginTransactionAsync(ct)
+            : null;
 
-        await SyncProblemLanguagesAsync(problem.Id, languageIds, req.StarterCodes, ct);
+        try
+        {
+            await db.SaveChangesAsync(ct);
+            await SyncProblemLanguagesAsync(problem.Id, languageIds, req.StarterCodes, ct);
+
+            if (tx is not null)
+            {
+                await tx.CommitAsync(ct);
+            }
+        }
+        catch (DbUpdateException ex) when (ex.InnerException is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation })
+        {
+            throw new ConflictException($"Mã hoặc đường dẫn bài tập \"{problem.Code}\" đã tồn tại.", "PROBLEM_CODE_EXISTS");
+        }
 
         return await BuildAdminProblemDtoAsync(problem.Id, ct);
     }
@@ -338,6 +369,13 @@ public sealed class AdminJudgeService(IJudgeDbContext db, IJudge0Client judge0Cl
             throw new ConflictException(
                 "Bài tập đã có lượt nộp bài của học viên, không thể xóa cứng. Vui lòng chuyển sang trạng thái Ẩn.",
                 "PROBLEM_HAS_SUBMISSIONS");
+        }
+
+        if (await db.ContestProblems.AnyAsync(cp => cp.ProblemId == problemId, ct))
+        {
+            throw new ConflictException(
+                "Bài tập đang thuộc một kỳ thi, không thể xóa cứng. Vui lòng gỡ khỏi kỳ thi trước.",
+                "PROBLEM_IN_CONTEST");
         }
 
         db.Problems.Remove(problem);
@@ -652,8 +690,13 @@ public sealed class AdminJudgeService(IJudgeDbContext db, IJudge0Client judge0Cl
         var tc = await db.TestCases.FirstOrDefaultAsync(t => t.Id == testCaseId, ct)
             ?? throw new NotFoundException("Không tìm thấy test case.", "TEST_CASE_NOT_FOUND");
 
+        if (req.ProblemId != tc.ProblemId)
+        {
+            throw new AppException("Không thể chuyển test case sang bài tập khác.", 400, "VALIDATION_ERROR");
+        }
+
         var problem = await db.Problems.AsNoTracking()
-            .FirstOrDefaultAsync(p => p.Id == req.ProblemId, ct)
+            .FirstOrDefaultAsync(p => p.Id == tc.ProblemId, ct)
             ?? throw new NotFoundException("Không tìm thấy bài tập lập trình.", "PROBLEM_NOT_FOUND");
 
         if (req.OrderIndex < 1)
@@ -661,17 +704,35 @@ public sealed class AdminJudgeService(IJudgeDbContext db, IJudge0Client judge0Cl
             throw new AppException("Thứ tự test case phải lớn hơn hoặc bằng 1.", 400, "VALIDATION_ERROR");
         }
 
+        var nextInput = req.Input ?? string.Empty;
+        var nextExpectedOutput = req.ExpectedOutput ?? string.Empty;
+        var coreContentChanged = !string.Equals(nextInput, tc.Input, StringComparison.Ordinal) ||
+            !string.Equals(nextExpectedOutput, tc.ExpectedOutput, StringComparison.Ordinal) ||
+            req.IsSample != tc.IsSample;
+
+        if (coreContentChanged)
+        {
+            var hasHistory = await db.SubmissionTestResults.AnyAsync(r => r.TestCaseId == testCaseId, ct)
+                || await db.Submissions.AnyAsync(s => s.ProblemId == tc.ProblemId, ct);
+
+            if (hasHistory)
+            {
+                throw new ConflictException(
+                    "Test case thuộc bài tập đã có lượt nộp bài, không thể sửa nội dung kiểm thử để bảo toàn lịch sử chấm.",
+                    "TEST_CASE_HAS_SUBMISSIONS");
+            }
+        }
+
         if (await db.TestCases.AnyAsync(t =>
-            t.ProblemId == req.ProblemId && t.OrderIndex == req.OrderIndex && t.Id != testCaseId, ct))
+            t.ProblemId == tc.ProblemId && t.OrderIndex == req.OrderIndex && t.Id != testCaseId, ct))
         {
             throw new ConflictException(
                 $"Thứ tự test case #{req.OrderIndex} đã tồn tại trong bài tập này.",
                 "TEST_CASE_ORDER_EXISTS");
         }
 
-        tc.ProblemId = req.ProblemId;
-        tc.Input = req.Input ?? string.Empty;
-        tc.ExpectedOutput = req.ExpectedOutput ?? string.Empty;
+        tc.Input = nextInput;
+        tc.ExpectedOutput = nextExpectedOutput;
         tc.IsSample = req.IsSample;
         tc.Explanation = string.IsNullOrWhiteSpace(req.Explanation) ? null : req.Explanation.Trim();
         tc.OrderIndex = req.OrderIndex;
