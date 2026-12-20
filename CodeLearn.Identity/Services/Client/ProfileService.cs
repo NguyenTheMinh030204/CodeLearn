@@ -56,8 +56,7 @@ public sealed class ProfileService(
         var user = await db.Users.FirstOrDefaultAsync(u => u.Id == userId, ct)
             ?? throw new NotFoundException("Không tìm thấy người dùng.", "USER_NOT_FOUND");
 
-        // Prevents storage IDOR: callers may clear their avatar or resend the current value,
-        // but cannot bind arbitrary external or other users' object URLs via profile update.
+        // Chặn IDOR lưu trữ: chỉ cho xóa ảnh đại diện hoặc giữ nguyên URL cũ, không cho tự gán URL tùy ý.
         if (request.AvatarUrl is not null)
         {
             var trimmedUrl = request.AvatarUrl.Trim();
@@ -119,7 +118,7 @@ public sealed class ProfileService(
             }
             catch
             {
-                // Best-effort cleanup of the previous avatar after DB persistence succeeds.
+                // Xóa ảnh cũ nếu được, lỗi thì bỏ qua vì DB đã cập nhật URL mới.
             }
         }
 

@@ -111,7 +111,7 @@ internal static partial class LearningInputValidator
             throw new AppException("Trình độ khóa học phải có ít nhất 2 ký tự.", 400, "VALIDATION_ERROR");
         }
 
-        // Preserve canonical casing for common levels while allowing custom extensible levels.
+        // Giữ đúng kiểu viết hoa chuẩn cho các cấp độ phổ biến, vẫn cho phép cấp độ tùy chỉnh.
         var standard = StandardLevels.FirstOrDefault(l => string.Equals(l, trimmed, StringComparison.OrdinalIgnoreCase));
         return standard ?? trimmed;
     }

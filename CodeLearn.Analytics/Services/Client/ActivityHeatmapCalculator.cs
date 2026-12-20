@@ -26,7 +26,7 @@ public static class ActivityHeatmapCalculator
 
         var isActiveToday = activeDates.Contains(todayVn);
 
-        // Keep the active streak alive until the end of today (UTC+07:00) if yesterday had activity.
+        // Giữ chuỗi streak đến hết hôm nay (UTC+7) nếu hôm qua vẫn có hoạt động.
         var currentStreak = 0;
         var streakCursor = isActiveToday ? todayVn : todayVn.AddDays(-1);
         while (activeDates.Contains(streakCursor))

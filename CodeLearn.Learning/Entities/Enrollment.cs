@@ -1,6 +1,5 @@
 namespace CodeLearn.Learning.Entities;
 
-// Lịch sử đăng ký khóa học 
 public sealed class Enrollment
 {
     public Guid UserId { get; set; }

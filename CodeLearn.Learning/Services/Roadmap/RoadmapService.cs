@@ -54,7 +54,7 @@ public sealed class RoadmapService(ILearningDbContext db) : IRoadmapService
         }
         catch (DbUpdateException ex) when (ex.InnerException is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation })
         {
-            // Retry once with a random suffix if two admins create roadmaps simultaneously.
+            // Thử sinh lại mã kèm hậu tố ngẫu nhiên nếu 2 admin tạo lộ trình cùng lúc.
             roadmap.Code = $"RM-{RandomNumberGenerator.GetHexString(6)}";
             await db.SaveChangesAsync(ct);
         }
@@ -73,7 +73,7 @@ public sealed class RoadmapService(ILearningDbContext db) : IRoadmapService
 
         var (title, description, orderedCourseIds) = await ValidateRoadmapRequestAsync(request, ct);
 
-        // Replace ordered courses inside a transaction to avoid transient unique collisions on (roadmap_id, order_index).
+        // Thay danh sách khóa học trong transaction để tránh đụng unique index (roadmap_id, order_index).
         await using var tx = await db.Database.BeginTransactionAsync(ct);
 
         roadmap.Title = title;

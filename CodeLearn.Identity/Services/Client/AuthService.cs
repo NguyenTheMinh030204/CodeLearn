@@ -197,7 +197,7 @@ public sealed class AuthService(
         var user = await db.Users.FirstOrDefaultAsync(u => u.Email == email, ct);
         if (user is null)
         {
-            // Equalizes PBKDF2 work when the account does not exist to mitigate timing-based account enumeration.
+            // Vẫn chạy PBKDF2 với hash giả khi email không tồn tại để tránh lộ tài khoản qua thời gian phản hồi.
             _ = passwordHasher.VerifyHashedPassword(DummyUser, DummyPasswordHash, request.Password);
             await HandleFailedLoginAttemptAsync(email, normalizedIp);
         }
@@ -237,7 +237,7 @@ public sealed class AuthService(
             throw new UnauthorizedException("Refresh token không hợp lệ.", "INVALID_REFRESH_TOKEN");
         }
 
-        // Atomic GETDEL prevents concurrent refresh race conditions.
+        // Dùng GETDEL atomic để tránh 2 request refresh chạy song song cùng lấy được token.
         var tokenHash = tokenService.HashToken(request.RefreshToken.Trim());
         var rawValue = await redis.GetAndDeleteAsync(tokenService.RefreshKey(tokenHash));
         if (string.IsNullOrWhiteSpace(rawValue))
@@ -318,7 +318,7 @@ public sealed class AuthService(
             await HandleFailedOtpAttemptAsync("reset", email, otpKey, entry.IsVerified ? ResetOtpVerifiedTtl : OtpTtl);
         }
 
-        // Extend TTL once upon successful OTP verification so callers cannot indefinitely prolong expiration.
+        // Chỉ gia hạn TTL 1 lần sau khi xác thực OTP hợp lệ để tránh bị kéo dài thời hạn vô hạn.
         if (!entry.IsVerified)
         {
             var verifiedJson = JsonSerializer.Serialize(entry with { IsVerified = true });
@@ -343,7 +343,7 @@ public sealed class AuthService(
             await HandleFailedOtpAttemptAsync("reset", email, otpKey, entry.IsVerified ? ResetOtpVerifiedTtl : OtpTtl);
         }
 
-        // Atomic GETDEL after hash verification prevents concurrent reset-password replays without letting wrong guesses delete a valid OTP.
+        // Khớp hash xong mới xóa bằng GETDEL để chống gửi song song mà không để kẻ xấu đoán sai 1 lần làm mất OTP thật.
         var consumedJson = await redis.GetAndDeleteAsync(otpKey);
         var consumedEntry = DeserializeEntry<OtpCacheEntry>(consumedJson);
         if (consumedEntry is null || !VerifyHash(consumedEntry.OtpHash, otp))
@@ -526,7 +526,7 @@ public sealed class AuthService(
             "TOO_MANY_LOGIN_ATTEMPTS");
     }
 
-    // Applies strict lockout per (email, ip) and a higher global per-email cap to resist both single-IP lockout DoS and distributed stuffing.
+    // Khóa chặt theo cặp (email, ip) và đặt trần cao hơn theo email toàn cục để chống khóa oan tài khoản từ 1 IP lẫn brute-force phân tán.
     private async Task HandleFailedLoginAttemptAsync(string email, string? clientIp)
     {
         var (maxAttempts, windowMinutes, lockoutMinutes) = GetLoginLockoutSettings();

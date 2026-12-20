@@ -35,7 +35,7 @@ public sealed class ActivityHeatmapCalculatorTests
             [today] = 1,
             [today.AddDays(-1)] = 2,
             [today.AddDays(-2)] = 1,
-            // Historical 4-day streak outside the 30-day window
+            // Chuỗi 4 ngày trong quá khứ nằm ngoài khung 30 ngày gần nhất
             [today.AddDays(-40)] = 1,
             [today.AddDays(-41)] = 1,
             [today.AddDays(-42)] = 1,

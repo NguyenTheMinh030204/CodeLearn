@@ -118,7 +118,7 @@ internal static class CourseSearchHelper
         return true;
     }
 
-    // Strips Vietnamese diacritics (including đ/Đ) and lowercases for accent-insensitive matching.
+    // Bỏ dấu tiếng Việt (kể cả đ/Đ) và chuyển chữ thường để so khớp không phân biệt dấu.
     private static string Normalize(string input)
     {
         var decomposed = input.Normalize(NormalizationForm.FormD);

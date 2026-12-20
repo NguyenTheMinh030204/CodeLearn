@@ -92,7 +92,7 @@ public sealed partial class CodeLearnDbContext
 
         if (topCourseIds.Count > 0)
         {
-            // Project only lightweight course metadata and published lesson IDs (avoiding ContentMarkdown).
+            // Chỉ lấy thông tin nhẹ của khóa học và danh sách ID bài học, tránh kéo ContentMarkdown.
             var courses = await Courses
                 .AsNoTracking()
                 .Where(c => topCourseIds.Contains(c.Id))
@@ -220,7 +220,7 @@ public sealed partial class CodeLearnDbContext
         DateTimeOffset? sinceUtc,
         CancellationToken ct = default)
     {
-        // Aggregate solved counts/points and accepted submissions in PostgreSQL instead of materializing full tables.
+        // Gom nhóm điểm và số bài đã giải ngay dưới PostgreSQL thay vì kéo cả bảng lên RAM.
         var solvedQuery = UserSolvedProblems
             .AsNoTracking()
             .Where(sp => sp.Problem.LessonId == null);
@@ -331,7 +331,7 @@ public sealed partial class CodeLearnDbContext
         var acceptedIndependentSubs = subStats?.AcceptedIndependent ?? 0;
         var acceptedRate = totalSubs > 0 ? (int)Math.Round((acceptedSubs * 100.0) / totalSubs) : 0;
 
-        // Compute rank for this learner using SQL-grouped aggregates without loading all user rows.
+        // Tính thứ hạng bằng câu query SQL riêng, không gọi lại toàn bộ bảng xếp hạng.
         var rank = await ComputeLearnerRankAsync(
             userId,
             user.FullName,
@@ -518,7 +518,7 @@ public sealed partial class CodeLearnDbContext
             }
         }
 
-        // Group timestamps by Vietnam local date (UTC+07:00) in PostgreSQL so only 1 row per active day is returned.
+        // Gom theo ngày giờ Việt Nam (UTC+7) ngay trên PostgreSQL để mỗi ngày có hoạt động chỉ trả về 1 dòng.
         var lessonGroups = await LessonProgresses
             .AsNoTracking()
             .Where(lp => lp.UserId == userId && lp.IsCompleted && lp.CompletedAt != null)
@@ -577,7 +577,7 @@ public sealed partial class CodeLearnDbContext
         var startVnDate = nowVn.Date.AddDays(-6);
         var startUtc = new DateTimeOffset(startVnDate, TimeSpan.FromHours(7)).ToUniversalTime();
 
-        // Group 7-day submissions by Vietnam local date directly in PostgreSQL.
+        // Gom bài nộp 7 ngày gần nhất theo ngày giờ Việt Nam trực tiếp ở PostgreSQL.
         var groupedByDay = await Submissions
             .AsNoTracking()
             .Where(s => s.SubmittedAt >= startUtc)
@@ -648,7 +648,7 @@ public sealed partial class CodeLearnDbContext
         int targetAccepted,
         CancellationToken ct)
     {
-        // Aggregate per-user scores in SQL and count active clients strictly ahead of the target learner.
+        // Đếm số học viên đang hoạt động có điểm hoặc tiêu chí phụ cao hơn user hiện tại.
         var higherCount = await Users
             .AsNoTracking()
             .Where(u => u.Role == "Client" && !u.IsLocked && u.Id != userId)

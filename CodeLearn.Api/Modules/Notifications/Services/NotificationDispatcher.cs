@@ -46,7 +46,7 @@ public sealed class NotificationDispatcher(
 
         try
         {
-            // Persist in an isolated DbContext scope so notification failures never roll back core domain writes.
+            // Ghi thông báo bằng DbContext scope riêng để lỗi thông báo không làm rollback giao dịch chính.
             using var scope = scopeFactory.CreateScope();
             var db = scope.ServiceProvider.GetRequiredService<CodeLearnDbContext>();
             await db.Notifications.AddRangeAsync(entities, ct);

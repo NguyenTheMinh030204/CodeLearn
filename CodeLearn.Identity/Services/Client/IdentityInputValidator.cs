@@ -111,7 +111,7 @@ internal static partial class IdentityInputValidator
                 "VALIDATION_ERROR");
         }
 
-        // Normalize +84xxxxxxxxx to domestic 0xxxxxxxxx format for consistent storage.
+        // Đổi đầu số +84 sang 0 để lưu thống nhất trong DB.
         return stripped.StartsWith("+84", StringComparison.Ordinal) ? $"0{stripped[3..]}" : stripped;
     }
 

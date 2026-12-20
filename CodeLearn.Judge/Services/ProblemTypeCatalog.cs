@@ -8,7 +8,7 @@ public sealed record ProblemTypeMetaDto(
     bool RequiresSqlInitScript,
     bool SupportsLivePreview);
 
-// Single source of truth for supported problem types, aligned with ck_problems_type in ProblemConfiguration.
+// Danh sách loại bài tập chuẩn của hệ thống, đồng bộ với ràng buộc ck_problems_type.
 public static class ProblemTypeCatalog
 {
     public static readonly IReadOnlyList<ProblemTypeMetaDto> All =

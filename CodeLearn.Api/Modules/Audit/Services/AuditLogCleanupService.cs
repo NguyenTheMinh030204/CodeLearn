@@ -76,7 +76,7 @@ public sealed class AuditLogCleanupService(
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
-            // Ignore graceful shutdown cancellation.
+            // Dừng dọn log khi ứng dụng đang tắt.
         }
         catch (Exception ex)
         {
