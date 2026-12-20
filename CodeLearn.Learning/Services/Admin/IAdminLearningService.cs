@@ -35,8 +35,8 @@ public interface IAdminLearningService
 
     Task<IReadOnlyList<AdminLearningResourceDto>> GetResourcesAsync(Guid? lessonId, CancellationToken ct = default);
     Task<AdminLearningResourceDto> CreateResourceAsync(UpsertResourceRequest request, CancellationToken ct = default);
-    Task<AdminLearningResourceDto> UpdateResourceAsync(Guid resourceId, UpsertResourceRequest request, CancellationToken ct = default);
-    Task DeleteResourceAsync(Guid resourceId, CancellationToken ct = default);
+    Task<AdminLearningResourceDto> UpdateResourceAsync(Guid lessonId, Guid resourceId, UpsertResourceRequest request, CancellationToken ct = default);
+    Task DeleteResourceAsync(Guid lessonId, Guid resourceId, CancellationToken ct = default);
 
     Task<UploadThumbnailResponse> UploadThumbnailAsync(
         Stream fileStream,

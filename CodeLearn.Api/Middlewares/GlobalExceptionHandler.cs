@@ -13,6 +13,17 @@ public sealed class GlobalExceptionHandler(ILogger<GlobalExceptionHandler> logge
         Exception exception,
         CancellationToken cancellationToken)
     {
+        if (exception is OperationCanceledException && httpContext.RequestAborted.IsCancellationRequested)
+        {
+            logger.LogInformation("Client aborted request at {Path} (TraceId: {TraceId})",
+                httpContext.Request.Path, httpContext.TraceIdentifier);
+            if (!httpContext.Response.HasStarted)
+            {
+                httpContext.Response.StatusCode = 499;
+            }
+            return true;
+        }
+
         var (statusCode, title, errorCode, detail) = exception switch
         {
             AppException appEx => (appEx.StatusCode, GetTitleForStatus(appEx.StatusCode), appEx.ErrorCode, appEx.Message),

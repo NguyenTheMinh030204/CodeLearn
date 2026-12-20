@@ -16,15 +16,25 @@ public sealed class AuditSaveChangesInterceptor(IHttpContextAccessor httpContext
     {
         nameof(AuditLog),
         "LessonEmbedding",
-        "Notification"
+        "Notification",
+        "Submission",
+        "SubmissionTestResult",
+        "LessonProgress",
+        "ProblemAttempt"
     };
 
     private static readonly HashSet<string> SensitiveProperties = new(StringComparer.OrdinalIgnoreCase)
     {
         "PasswordHash",
+        "Password",
         "SecurityStamp",
         "Token",
-        "RefreshToken"
+        "AccessToken",
+        "RefreshToken",
+        "Secret",
+        "SecretKey",
+        "ApiKey",
+        "OtpHash"
     };
 
     private static readonly HashSet<string> NoiseProperties = new(StringComparer.OrdinalIgnoreCase)
@@ -89,12 +99,13 @@ public sealed class AuditSaveChangesInterceptor(IHttpContextAccessor httpContext
         var traceId = httpContext?.TraceIdentifier;
         var method = httpContext?.Request.Method ?? "SYSTEM";
         var path = httpContext?.Request.Path.Value ?? "/internal/ef";
+        var statusCode = httpContext?.Response.StatusCode is > 0 ? httpContext.Response.StatusCode : 200;
 
         var auditLogs = new List<AuditLog>();
 
         foreach (var entry in entries)
         {
-            var log = BuildAuditLog(entry, actorUserId, actorEmail, ipAddress, traceId, method, path);
+            var log = BuildAuditLog(entry, actorUserId, actorEmail, ipAddress, traceId, method, path, statusCode);
             if (log is not null)
             {
                 auditLogs.Add(log);
@@ -120,7 +131,8 @@ public sealed class AuditSaveChangesInterceptor(IHttpContextAccessor httpContext
         string? ipAddress,
         string? traceId,
         string method,
-        string path)
+        string path,
+        int statusCode)
     {
         var entityName = entry.Metadata.ClrType.Name;
         var entityId = ExtractPrimaryKey(entry);
@@ -184,8 +196,8 @@ public sealed class AuditSaveChangesInterceptor(IHttpContextAccessor httpContext
             NewValue = newValue,
             HttpMethod = Truncate(method, 16),
             Path = Truncate(path, 512),
-            StatusCode = 200,
-            Status = "Success",
+            StatusCode = statusCode,
+            Status = statusCode < 400 ? "Success" : "Failed",
             DurationMs = 0,
             IpAddress = ipAddress,
             TraceId = traceId,

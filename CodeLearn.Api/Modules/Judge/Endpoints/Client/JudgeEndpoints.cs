@@ -61,9 +61,11 @@ public static class JudgeEndpoints
             IJudgeService judgeService,
             CancellationToken ct) =>
             Results.Ok(await judgeService.RunCodeAsync(GetRequiredUserId(user), req, ct)))
+            .RequireRateLimiting("judge-run")
             .Produces<RunCodeResultDto>(StatusCodes.Status200OK)
             .ProducesProblem(StatusCodes.Status400BadRequest)
-            .ProducesProblem(StatusCodes.Status404NotFound);
+            .ProducesProblem(StatusCodes.Status404NotFound)
+            .ProducesProblem(StatusCodes.Status429TooManyRequests);
 
         judge.MapPost("/submit", async (
             SubmitCodeRequest req,
@@ -74,9 +76,11 @@ public static class JudgeEndpoints
             var result = await judgeService.SubmitCodeAsync(GetRequiredUserId(user), req, ct);
             return Results.Accepted($"/api/v1/submissions/{result.SubmissionId}", result);
         })
+        .RequireRateLimiting("judge-submit")
         .Produces<SubmitCodeResponseDto>(StatusCodes.Status202Accepted)
         .ProducesProblem(StatusCodes.Status400BadRequest)
-        .ProducesProblem(StatusCodes.Status404NotFound);
+        .ProducesProblem(StatusCodes.Status404NotFound)
+        .ProducesProblem(StatusCodes.Status429TooManyRequests);
 
         var submissions = app.MapGroup("/api/v1/submissions")
             .WithTags("Client - Judge")

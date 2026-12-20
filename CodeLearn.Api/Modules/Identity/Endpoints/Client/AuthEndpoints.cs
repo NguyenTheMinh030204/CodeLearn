@@ -59,9 +59,11 @@ public static class AuthEndpoints
 
         group.MapPost("/refresh", async (RefreshTokenRequest req, IAuthService authService, CancellationToken ct) =>
             Results.Ok(await authService.RefreshTokenAsync(req, ct)))
+        .RequireRateLimiting("auth-sensitive")
         .Produces<TokenResponse>(StatusCodes.Status200OK)
         .ProducesProblem(StatusCodes.Status401Unauthorized)
-        .ProducesProblem(StatusCodes.Status403Forbidden);
+        .ProducesProblem(StatusCodes.Status403Forbidden)
+        .ProducesProblem(StatusCodes.Status429TooManyRequests);
 
         group.MapPost("/logout", async (ClaimsPrincipal user, LogoutRequest req, IAuthService authService, CancellationToken ct) =>
         {

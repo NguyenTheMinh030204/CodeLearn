@@ -5,6 +5,7 @@ using CodeLearn.Judge.DTOs.Admin;
 using CodeLearn.Learning.DTOs.Client;
 using CodeLearn.Learning.Entities;
 using Microsoft.EntityFrameworkCore;
+using Npgsql;
 using Pgvector;
 
 namespace CodeLearn.Api.Data;
@@ -59,7 +60,7 @@ public sealed partial class CodeLearnDbContext
         IReadOnlyList<(int ChunkIndex, string ChunkContent, float[] Embedding)> chunks,
         CancellationToken ct = default)
     {
-        // Replace embeddings inside a transaction so existing vectors remain intact if persistence fails.
+        // Bọc transaction để nếu ghi vector mới bị lỗi thì vẫn giữ nguyên dữ liệu cũ.
         await using var tx = await Database.BeginTransactionAsync(ct);
 
         await LessonEmbeddings
@@ -77,6 +78,12 @@ public sealed partial class CodeLearnDbContext
         });
 
         await LessonEmbeddings.AddRangeAsync(entities, ct);
+        await Lessons
+            .Where(l => l.Id == lessonId)
+            .ExecuteUpdateAsync(
+                s => s.SetProperty(l => l.EmbeddingStatus, "Synced")
+                      .SetProperty(l => l.LastEmbeddedAt, now),
+                ct);
         await base.SaveChangesAsync(ct);
         await tx.CommitAsync(ct);
     }
@@ -189,7 +196,16 @@ public sealed partial class CodeLearnDbContext
 
         if (unlocked.Count > 0)
         {
-            await base.SaveChangesAsync(ct);
+            try
+            {
+                await base.SaveChangesAsync(ct);
+            }
+            catch (DbUpdateException ex) when (ex.InnerException is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation })
+            {
+                // Worker khác đã mở khóa huy hiệu này song song trước đó.
+                ChangeTracker.Clear();
+                return [];
+            }
         }
 
         return unlocked;
@@ -265,6 +281,52 @@ public sealed partial class CodeLearnDbContext
             }
         }
 
-        await base.SaveChangesAsync(ct);
+        try
+        {
+            await base.SaveChangesAsync(ct);
+        }
+        catch (DbUpdateException ex) when (ex.InnerException is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation })
+        {
+            // Worker khác đã ghi tiến độ cho bài học này trước đó.
+            ChangeTracker.Clear();
+        }
+
+        // Cập nhật CompletedAt cho các khóa học mà học viên vừa hoàn thành đủ toàn bộ bài đã xuất bản.
+        var affectedCourseIds = practiceLessons
+            .Where(l => enrolledCourseIds.Contains(l.CourseId))
+            .Select(l => l.CourseId)
+            .Distinct()
+            .ToList();
+
+        foreach (var courseId in affectedCourseIds)
+        {
+            var enrollment = await Enrollments
+                .FirstOrDefaultAsync(e => e.UserId == userId && e.CourseId == courseId && e.CompletedAt == null, ct);
+            if (enrollment is null)
+            {
+                continue;
+            }
+
+            var publishedLessonIds = await Lessons
+                .AsNoTracking()
+                .Where(l => l.Chapter.CourseId == courseId && l.IsPublished)
+                .Select(l => l.Id)
+                .ToListAsync(ct);
+
+            if (publishedLessonIds.Count == 0)
+            {
+                continue;
+            }
+
+            var completedCount = await LessonProgresses
+                .AsNoTracking()
+                .CountAsync(lp => lp.UserId == userId && lp.IsCompleted && publishedLessonIds.Contains(lp.LessonId), ct);
+
+            if (completedCount >= publishedLessonIds.Count)
+            {
+                enrollment.CompletedAt = completedAt;
+                await base.SaveChangesAsync(ct);
+            }
+        }
     }
 }

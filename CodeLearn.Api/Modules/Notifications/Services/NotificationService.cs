@@ -144,16 +144,7 @@ public sealed class NotificationService(
                 ? NotificationCategories.Normalize(request.Category)
                 : throw new AppException("Danh mục thông báo không hợp lệ.", 400, "VALIDATION_ERROR");
 
-        string? linkUrl = null;
-        if (!string.IsNullOrWhiteSpace(request.To))
-        {
-            var trimmedLink = request.To.Trim();
-            if (!trimmedLink.StartsWith('/'))
-            {
-                throw new AppException("Đường dẫn điều hướng phải bắt đầu bằng ký tự '/'.", 400, "VALIDATION_ERROR");
-            }
-            linkUrl = trimmedLink;
-        }
+        var linkUrl = ValidateRelativeLinkUrl(request.To);
 
         List<Guid> targetUserIds;
         if (request.UserIds is { Count: > 0 })
@@ -269,5 +260,26 @@ public sealed class NotificationService(
         {
             throw new NotFoundException("Không tìm thấy thông báo.", "NOTIFICATION_NOT_FOUND");
         }
+    }
+
+    internal static string? ValidateRelativeLinkUrl(string? rawLink)
+    {
+        if (string.IsNullOrWhiteSpace(rawLink))
+        {
+            return null;
+        }
+
+        var trimmed = rawLink.Trim();
+        if (!trimmed.StartsWith('/') ||
+            trimmed.StartsWith("//", StringComparison.Ordinal) ||
+            trimmed.Contains('\\'))
+        {
+            throw new AppException(
+                "Đường dẫn điều hướng phải là đường dẫn nội bộ hợp lệ bắt đầu bằng một ký tự '/'.",
+                400,
+                "VALIDATION_ERROR");
+        }
+
+        return trimmed;
     }
 }

@@ -54,6 +54,12 @@ public sealed class MinioStorageService(
                 .WithContentType(contentType),
             ct);
 
+        var publicBaseUrl = configuration["MinIO:PublicBaseUrl"]?.Trim().TrimEnd('/');
+        if (!string.IsNullOrWhiteSpace(publicBaseUrl))
+        {
+            return $"{publicBaseUrl}/{bucket}/{objectName}";
+        }
+
         var scheme = useSsl ? "https" : "http";
         return $"{scheme}://{endpoint}/{bucket}/{objectName}";
     }

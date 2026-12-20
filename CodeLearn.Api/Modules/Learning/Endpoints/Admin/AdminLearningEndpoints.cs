@@ -263,7 +263,7 @@ public static class AdminLearningEndpoints
             UpsertResourceRequest req,
             IAdminLearningService service,
             CancellationToken ct) =>
-            Results.Ok(await service.UpdateResourceAsync(resourceId, req with { LessonId = lessonId }, ct)))
+            Results.Ok(await service.UpdateResourceAsync(lessonId, resourceId, req with { LessonId = lessonId }, ct)))
             .Produces<AdminLearningResourceDto>(StatusCodes.Status200OK)
             .ProducesProblem(StatusCodes.Status400BadRequest)
             .ProducesProblem(StatusCodes.Status404NotFound);
@@ -274,7 +274,7 @@ public static class AdminLearningEndpoints
             IAdminLearningService service,
             CancellationToken ct) =>
         {
-            await service.DeleteResourceAsync(resourceId, ct);
+            await service.DeleteResourceAsync(lessonId, resourceId, ct);
             return Results.NoContent();
         })
         .Produces(StatusCodes.Status204NoContent)

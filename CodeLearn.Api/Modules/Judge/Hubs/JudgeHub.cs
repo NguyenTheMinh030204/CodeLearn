@@ -19,6 +19,19 @@ public sealed class JudgeHub(CodeLearnDbContext db) : Hub
             throw new HubException("Mã kỳ thi không hợp lệ.");
         }
 
+        var isAdmin = Context.User?.IsInRole("Admin") == true;
+        if (!isAdmin)
+        {
+            var isPublishedContest = await db.Contests
+                .AsNoTracking()
+                .AnyAsync(c => c.Id == parsedId && c.IsPublished);
+
+            if (!isPublishedContest)
+            {
+                throw new HubException("Không tìm thấy kỳ thi hoặc bạn không có quyền theo dõi.");
+            }
+        }
+
         await Groups.AddToGroupAsync(Context.ConnectionId, GetContestGroupName(parsedId));
     }
 

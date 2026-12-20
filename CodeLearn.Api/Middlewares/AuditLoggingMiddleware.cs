@@ -2,17 +2,28 @@ using System.Diagnostics;
 using System.Security.Claims;
 using System.Text.Json;
 using CodeLearn.Analytics.Entities;
-using CodeLearn.Api.Data;
 using CodeLearn.Api.Modules.Audit.Interceptors;
+using CodeLearn.Api.Modules.Audit.Services;
+using Microsoft.AspNetCore.WebUtilities;
 
 namespace CodeLearn.Api.Middlewares;
 
 // Ghi nhật ký thao tác và sự kiện bảo mật ở tầng HTTP để không can thiệp vào logic các module cũ.
 public sealed class AuditLoggingMiddleware(
     RequestDelegate next,
-    IServiceScopeFactory scopeFactory,
+    IAuditLogQueue auditLogQueue,
     ILogger<AuditLoggingMiddleware> logger)
 {
+    private static readonly string[] SensitiveQueryKeyFragments =
+    [
+        "token",
+        "password",
+        "secret",
+        "apikey",
+        "api_key",
+        "otp"
+    ];
+
     private static readonly HashSet<string> MutatingMethods = new(StringComparer.OrdinalIgnoreCase)
     {
         HttpMethods.Post,
@@ -53,12 +64,12 @@ public sealed class AuditLoggingMiddleware(
 
             if (shouldLog)
             {
-                await TryPersistAuditLogAsync(context, method, path, statusCode, stopwatch.ElapsedMilliseconds);
+                TryEnqueueAuditLog(context, method, path, statusCode, stopwatch.ElapsedMilliseconds);
             }
         }
     }
 
-    private async Task TryPersistAuditLogAsync(
+    private void TryEnqueueAuditLog(
         HttpContext context,
         string method,
         string path,
@@ -89,7 +100,7 @@ public sealed class AuditLoggingMiddleware(
 
             var details = new
             {
-                queryString = context.Request.QueryString.HasValue ? context.Request.QueryString.Value : null,
+                queryString = SanitizeQueryString(context.Request.QueryString),
                 userAgent = string.IsNullOrWhiteSpace(userAgent) ? null : userAgent
             };
 
@@ -117,15 +128,32 @@ public sealed class AuditLoggingMiddleware(
                 CreatedAt = DateTimeOffset.UtcNow
             };
 
-            await using var scope = scopeFactory.CreateAsyncScope();
-            var db = scope.ServiceProvider.GetRequiredService<CodeLearnDbContext>();
-            db.AuditLogs.Add(entry);
-            await db.SaveChangesAsync(CancellationToken.None);
+            auditLogQueue.Enqueue(entry);
         }
         catch (Exception ex)
         {
-            logger.LogWarning(ex, "Không thể lưu AuditLog cho {Method} {Path}", method, path);
+            logger.LogWarning(ex, "Không thể đưa AuditLog vào hàng đợi nền cho {Method} {Path}", method, path);
         }
+    }
+
+    internal static string? SanitizeQueryString(QueryString queryString)
+    {
+        if (!queryString.HasValue || string.IsNullOrWhiteSpace(queryString.Value))
+        {
+            return null;
+        }
+
+        var parsed = QueryHelpers.ParseQuery(queryString.Value);
+        var sanitized = new List<string>(parsed.Count);
+        foreach (var kv in parsed)
+        {
+            var isSensitive = SensitiveQueryKeyFragments.Any(f =>
+                kv.Key.Contains(f, StringComparison.OrdinalIgnoreCase));
+            var value = isSensitive ? "[REDACTED]" : kv.Value.ToString();
+            sanitized.Add($"{kv.Key}={value}");
+        }
+
+        return sanitized.Count > 0 ? "?" + string.Join('&', sanitized) : null;
     }
 
     private static (string Action, string? TargetType, string? TargetId) ParseRouteMetadata(string method, string path)
