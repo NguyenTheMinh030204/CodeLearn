@@ -920,7 +920,8 @@ namespace CodeLearn.Api.Migrations
                         .IsUnique();
 
                     b.HasIndex("Judge0LanguageId")
-                        .IsUnique();
+                        .IsUnique()
+                        .HasFilter("judge0_language_id > 0");
 
                     b.ToTable("programming_languages", (string)null);
                 });

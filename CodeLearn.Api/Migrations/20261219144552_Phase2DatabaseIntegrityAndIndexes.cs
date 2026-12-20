@@ -135,7 +135,8 @@ namespace CodeLearn.Api.Migrations
                 name: "IX_programming_languages_judge0_language_id",
                 table: "programming_languages",
                 column: "judge0_language_id",
-                unique: true);
+                unique: true,
+                filter: "judge0_language_id > 0");
 
             migrationBuilder.CreateIndex(
                 name: "IX_problems_is_published_lesson_id",
