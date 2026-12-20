@@ -5,18 +5,18 @@ services:
     restart: unless-stopped
     mem_limit: 256m
     environment:
-      POSTGRES_DB: codelearn_db
-      POSTGRES_USER: codelearn
-      POSTGRES_PASSWORD: Minh@030204
+      POSTGRES_DB: ${POSTGRES_DB:-codelearn_db}
+      POSTGRES_USER: ${POSTGRES_USER:-codelearn}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
       TZ: Asia/Ho_Chi_Minh
       PGTZ: Asia/Ho_Chi_Minh
     command: ["postgres", "-c", "timezone=Asia/Ho_Chi_Minh"]
     ports:
-      - "5433:5432"
+      - "127.0.0.1:5433:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U codelearn -d codelearn_db"]
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-codelearn} -d ${POSTGRES_DB:-codelearn_db}"]
       interval: 5s
       timeout: 5s
       retries: 10
@@ -24,13 +24,13 @@ services:
       - codelearn-net
 
   redis:
-    image: redis:7-alpine
+    image: redis:7.4-alpine
     container_name: codelearn-redis
     restart: unless-stopped
     mem_limit: 64m
     command: redis-server --appendonly yes --maxmemory 48mb --maxmemory-policy allkeys-lru
     ports:
-      - "6380:6379"
+      - "127.0.0.1:6380:6379"
     volumes:
       - redis_data:/data
     healthcheck:
@@ -50,7 +50,7 @@ services:
     environment:
       POSTGRES_DB: judge0
       POSTGRES_USER: judge0
-      POSTGRES_PASSWORD: Minh@030204
+      POSTGRES_PASSWORD: ${JUDGE0_DB_PASSWORD:?Set JUDGE0_DB_PASSWORD in .env}
     volumes:
       - judge0_db_data:/var/lib/postgresql/data
     healthcheck:
@@ -63,7 +63,7 @@ services:
 
   judge0-redis:
     profiles: ["judge"]
-    image: redis:7-alpine
+    image: redis:7.4-alpine
     container_name: codelearn-judge0-redis
     restart: unless-stopped
     mem_limit: 64m
@@ -85,7 +85,7 @@ services:
     mem_limit: 384m
     privileged: true
     ports:
-      - "2358:2358"
+      - "127.0.0.1:2358:2358"
     environment:
       REDIS_HOST: judge0-redis
       REDIS_PORT: 6379
@@ -93,7 +93,7 @@ services:
       POSTGRES_PORT: 5432
       POSTGRES_DB: judge0
       POSTGRES_USER: judge0
-      POSTGRES_PASSWORD: Minh@030204
+      POSTGRES_PASSWORD: ${JUDGE0_DB_PASSWORD:?Set JUDGE0_DB_PASSWORD in .env}
       ENABLE_WAIT_RESULT: "true"
       ENABLE_COMPILER_OPTIONS: "true"
       ENABLE_COMMAND_LINE_ARGUMENTS: "true"
@@ -108,7 +108,7 @@ services:
         condition: service_healthy
     networks:
       - judge0-net
-      - codelearn-net
+      - judge0-gateway
 
   judge0-worker:
     profiles: ["judge"]
@@ -125,7 +125,7 @@ services:
       POSTGRES_PORT: 5432
       POSTGRES_DB: judge0
       POSTGRES_USER: judge0
-      POSTGRES_PASSWORD: Minh@030204
+      POSTGRES_PASSWORD: ${JUDGE0_DB_PASSWORD:?Set JUDGE0_DB_PASSWORD in .env}
       ENABLE_WAIT_RESULT: "true"
       ENABLE_COMPILER_OPTIONS: "true"
       ENABLE_COMMAND_LINE_ARGUMENTS: "true"
@@ -143,14 +143,15 @@ services:
     networks:
       - judge0-net
 
-  # DBX Web UI (xem PostgreSQL & Redis chung 1 giao diện tại http://localhost:4225)
+  # DBX Web UI (dev-only tool bound to localhost)
   dbx:
-    image: t8y2/dbx:latest
+    profiles: ["dev-tools"]
+    image: t8y2/dbx:0.1.3
     container_name: codelearn-dbx
     restart: unless-stopped
     mem_limit: 128m
     ports:
-      - "4225:4224"
+      - "127.0.0.1:4225:4224"
     volumes:
       - dbx_data:/app/data
     depends_on:
@@ -161,19 +162,19 @@ services:
     networks:
       - codelearn-net
 
-  # MinIO Object Storage (lưu ảnh đại diện, thumbnail khóa học/danh mục, tài liệu bài học)
+  # MinIO Object Storage (avatar, thumbnail, badge icon)
   minio:
-    image: pgsty/minio:latest
+    image: minio/minio:RELEASE.2025-02-28T09-55-16Z
     container_name: codelearn-minio
     restart: unless-stopped
     mem_limit: 192m
     command: server /data --console-address ":9001"
     ports:
-      - "9000:9000"
-      - "9001:9001"
+      - "127.0.0.1:9000:9000"
+      - "127.0.0.1:9001:9001"
     environment:
-      MINIO_ROOT_USER: codelearn
-      MINIO_ROOT_PASSWORD: Minh@030204
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-codelearn}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?Set MINIO_ROOT_PASSWORD in .env}
     volumes:
       - minio_data:/data
     healthcheck:
@@ -193,16 +194,18 @@ services:
     restart: unless-stopped
     mem_limit: 256m
     ports:
-      - "5000:8080"
+      - "127.0.0.1:5000:8080"
     environment:
       ASPNETCORE_ENVIRONMENT: Development
-      ConnectionStrings__DefaultConnection: Host=postgres;Port=5432;Database=codelearn_db;Username=codelearn;Password=Minh@030204
+      ConnectionStrings__DefaultConnection: Host=postgres;Port=5432;Database=${POSTGRES_DB:-codelearn_db};Username=${POSTGRES_USER:-codelearn};Password=${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
       ConnectionStrings__Redis: redis:6379
+      Jwt__SecretKey: ${JWT_SECRET_KEY:?Set JWT_SECRET_KEY in .env}
       Judge0__BaseUrl: http://judge0-server:2358
       MinIO__Endpoint: minio:9000
-      MinIO__AccessKey: codelearn
-      MinIO__SecretKey: Minh@030204
-      MinIO__BucketName: codelearn-media
+      MinIO__PublicBaseUrl: ${MINIO_PUBLIC_BASE_URL:-http://localhost:9000}
+      MinIO__AccessKey: ${MINIO_ROOT_USER:-codelearn}
+      MinIO__SecretKey: ${MINIO_ROOT_PASSWORD:?Set MINIO_ROOT_PASSWORD in .env}
+      MinIO__BucketName: ${MINIO_BUCKET_NAME:-codelearn-media}
       MinIO__UseSSL: "false"
     depends_on:
       postgres:
@@ -213,6 +216,7 @@ services:
         condition: service_started
     networks:
       - codelearn-net
+      - judge0-gateway
 
 volumes:
   postgres_data:
@@ -224,6 +228,8 @@ volumes:
 
 networks:
   codelearn-net:
+    driver: bridge
+  judge0-gateway:
     driver: bridge
   judge0-net:
     driver: bridge

@@ -15,8 +15,14 @@ public static class LearningModuleExtensions
     {
         services.AddScoped<ILearningDbContext>(sp => sp.GetRequiredService<CodeLearnDbContext>());
         services.AddScoped<ILearningService, LearningService>();
+        services.AddScoped<IAdminLearningService, AdminLearningService>();
         services.AddScoped<IRoadmapService, RoadmapService>();
-        services.AddHttpClient<IAdminLearningService, AdminLearningService>(client =>
+
+        services.AddHttpClient<IYouTubeStatsClient, YouTubeStatsClient>(client =>
+        {
+            client.Timeout = TimeSpan.FromSeconds(5);
+        });
+        services.AddHttpClient<ILessonEmbeddingClient, LessonEmbeddingClient>(client =>
         {
             client.Timeout = TimeSpan.FromSeconds(30);
         });

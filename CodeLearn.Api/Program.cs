@@ -1,3 +1,4 @@
+using System.Net;
 using System.Security.Claims;
 using System.Text;
 using System.Threading.RateLimiting;
@@ -14,8 +15,10 @@ using CodeLearn.Api.Modules.Learning;
 using CodeLearn.Api.Modules.Notifications;
 using CodeLearn.Shared.Caching;
 using CodeLearn.Shared.Exceptions;
+using CodeLearn.Shared.Security;
 using CodeLearn.Shared.Storage;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.Tokens;
@@ -23,13 +26,25 @@ using Microsoft.OpenApi;
 using Minio;
 using StackExchange.Redis;
 
-LoadDotEnv();
+var startupEnv = Environment.GetEnvironmentVariable("ASPNETCORE_ENVIRONMENT");
+if (string.IsNullOrWhiteSpace(startupEnv) ||
+    startupEnv.Equals("Development", StringComparison.OrdinalIgnoreCase))
+{
+    LoadDotEnv();
+}
 
 var builder = WebApplication.CreateBuilder(args);
 
 builder.Logging.ClearProviders();
-builder.Logging.AddConsole();
-builder.Logging.AddDebug();
+if (builder.Environment.IsDevelopment())
+{
+    builder.Logging.AddConsole();
+    builder.Logging.AddDebug();
+}
+else
+{
+    builder.Logging.AddJsonConsole();
+}
 
 var connectionString = builder.Configuration.GetConnectionString("DefaultConnection")
     ?? throw new InvalidOperationException("Thiếu cấu hình ConnectionStrings:DefaultConnection.");
@@ -51,7 +66,6 @@ builder.Services.AddSingleton<IConnectionMultiplexer>(_ =>
 });
 builder.Services.AddScoped<IRedisCacheService, RedisCacheService>();
 
-// Đăng ký MinIO Object Storage.
 var minioEndpoint = builder.Configuration["MinIO:Endpoint"] ?? "localhost:9000";
 var minioAccessKey = builder.Configuration["MinIO:AccessKey"]
     ?? throw new InvalidOperationException("Thiếu cấu hình MinIO:AccessKey.");
@@ -66,9 +80,7 @@ builder.Services.AddSingleton<IMinioClient>(_ =>
         .Build());
 builder.Services.AddScoped<IStorageService, MinioStorageService>();
 
-// Cấu hình xác thực JWT Bearer & phân quyền.
-var jwtSecretKey = builder.Configuration["Jwt:SecretKey"]
-    ?? throw new InvalidOperationException("Thiếu cấu hình Jwt:SecretKey.");
+var jwtSecretKey = JwtSecretValidator.Validate(builder.Configuration["Jwt:SecretKey"]);
 var jwtIssuer = builder.Configuration["Jwt:Issuer"] ?? "CodeLearn.Api";
 var jwtAudience = builder.Configuration["Jwt:Audience"] ?? "CodeLearn.Client";
 
@@ -171,9 +183,53 @@ builder.Services.AddRateLimiter(options =>
                 QueueProcessingOrder = QueueProcessingOrder.OldestFirst,
                 QueueLimit = 0
             }));
+
+    options.AddPolicy("judge-run", httpContext =>
+    {
+        var key = httpContext.User.FindFirstValue(ClaimTypes.NameIdentifier)
+            ?? httpContext.Connection.RemoteIpAddress?.ToString()
+            ?? "unknown";
+        return RateLimitPartition.GetFixedWindowLimiter(
+            partitionKey: $"judge-run:{key}",
+            factory: _ => new FixedWindowRateLimiterOptions
+            {
+                PermitLimit = 20,
+                Window = TimeSpan.FromMinutes(1),
+                QueueProcessingOrder = QueueProcessingOrder.OldestFirst,
+                QueueLimit = 0
+            });
+    });
+
+    options.AddPolicy("judge-submit", httpContext =>
+    {
+        var key = httpContext.User.FindFirstValue(ClaimTypes.NameIdentifier)
+            ?? httpContext.Connection.RemoteIpAddress?.ToString()
+            ?? "unknown";
+        return RateLimitPartition.GetFixedWindowLimiter(
+            partitionKey: $"judge-submit:{key}",
+            factory: _ => new FixedWindowRateLimiterOptions
+            {
+                PermitLimit = 10,
+                Window = TimeSpan.FromMinutes(1),
+                QueueProcessingOrder = QueueProcessingOrder.OldestFirst,
+                QueueLimit = 0
+            });
+    });
 });
 
-// Đăng ký các module nghiệp vụ.
+builder.Services.Configure<ForwardedHeadersOptions>(options =>
+{
+    options.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto;
+    var configuredProxies = builder.Configuration.GetSection("ForwardedHeaders:KnownProxies").Get<string[]>() ?? [];
+    foreach (var rawProxy in configuredProxies)
+    {
+        if (IPAddress.TryParse(rawProxy?.Trim(), out var ip))
+        {
+            options.KnownProxies.Add(ip);
+        }
+    }
+});
+
 builder.Services.AddIdentityModule();
 builder.Services.AddLearningModule();
 builder.Services.AddJudgeModule(builder.Configuration);
@@ -181,6 +237,9 @@ builder.Services.AddAnalyticsModule();
 builder.Services.AddNotificationModule();
 builder.Services.AddSignalR();
 builder.Services.AddScoped<IAuditLogService, AuditLogService>();
+builder.Services.AddSingleton<AuditLogBackgroundService>();
+builder.Services.AddSingleton<IAuditLogQueue>(sp => sp.GetRequiredService<AuditLogBackgroundService>());
+builder.Services.AddHostedService(sp => sp.GetRequiredService<AuditLogBackgroundService>());
 builder.Services.Configure<AuditRetentionOptions>(
     builder.Configuration.GetSection("AuditRetention"));
 builder.Services.AddHostedService<AuditLogCleanupService>();
@@ -216,25 +275,33 @@ if (app.Environment.IsDevelopment())
     app.UseSwagger();
     app.UseSwaggerUI();
 }
+else
+{
+    app.UseHsts();
+}
 
+app.UseForwardedHeaders();
 app.UseHttpsRedirection();
 app.UseCors();
+// Đặt trước RateLimiter và Auth để các lỗi 429, 401, 403 vẫn đi qua khối finally và được ghi audit.
+app.UseMiddleware<AuditLoggingMiddleware>();
 app.UseRateLimiter();
 app.UseAuthentication();
 app.UseAuthorization();
-app.UseMiddleware<AuditLoggingMiddleware>();
 
 app.MapGet("/health", async (CodeLearnDbContext db, IConnectionMultiplexer redis) =>
 {
     var dbOk = await db.Database.CanConnectAsync();
     var redisOk = redis.IsConnected;
-    return Results.Ok(new
+    var isHealthy = dbOk && redisOk;
+    var payload = new
     {
-        status = dbOk && redisOk ? "Healthy" : "Degraded",
+        status = isHealthy ? "Healthy" : "Degraded",
         postgres = dbOk ? "Connected" : "Disconnected",
         redis = redisOk ? "Connected" : "Disconnected",
         timestamp = DateTimeOffset.UtcNow
-    });
+    };
+    return Results.Json(payload, statusCode: isHealthy ? StatusCodes.Status200OK : StatusCodes.Status503ServiceUnavailable);
 })
 .WithName("HealthCheck");
 

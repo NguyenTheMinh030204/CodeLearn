@@ -17,22 +17,14 @@ public sealed class AdminLearningService(
     ILearningDbContext db,
     IConfiguration configuration,
     IStorageService storageService,
-    HttpClient httpClient,
+    ILessonEmbeddingClient embeddingClient,
     INotificationDispatcher notificationDispatcher) : IAdminLearningService
 {
     private const int EmbeddingDimensions = 768;
     private const int MaxChunkChars = 1000;
     private const long MaxThumbnailSizeBytes = 5 * 1024 * 1024;
-    // Offset used inside a transaction to avoid transient unique-index collisions while swapping/shifting order indices.
+    // Cộng lệch tạm trong transaction để tránh đụng unique index khi đổi thứ tự chương/bài học.
     private const int TempOrderOffset = 1_000_000;
-
-    private static readonly Dictionary<string, string> AllowedThumbnailContentTypes = new(StringComparer.OrdinalIgnoreCase)
-    {
-        [".jpg"] = "image/jpeg",
-        [".jpeg"] = "image/jpeg",
-        [".png"] = "image/png",
-        [".webp"] = "image/webp"
-    };
 
     // 2.8. Quản trị Danh mục
     public async Task<IReadOnlyList<AdminCategoryDto>> GetCategoriesAsync(CancellationToken ct = default)
@@ -967,7 +959,7 @@ public sealed class AdminLearningService(
         var apiKey = configuration["AI:ApiKey"];
         if (string.IsNullOrWhiteSpace(apiKey))
         {
-            // Do not fake Synced or delete existing embeddings when provider credentials are missing.
+            // Không đánh dấu Synced giả hoặc xóa vector cũ khi chưa cấu hình API key.
             throw new AppException(
                 "Chưa cấu hình dịch vụ AI Embedding (AI:ApiKey). Không thể đồng bộ vector bài học.",
                 503,
@@ -988,18 +980,14 @@ public sealed class AdminLearningService(
 
         for (var i = 0; i < chunks.Count; i++)
         {
-            var vector = await RequestEmbeddingVectorAsync(baseUrl, apiKey, chunks[i], ct);
+            var vector = await embeddingClient.GenerateEmbeddingAsync(baseUrl, apiKey, chunks[i], EmbeddingDimensions, ct);
             vectors.Add((i, chunks[i], vector));
         }
 
         await db.ReplaceLessonEmbeddingsAsync(lessonId, vectors, ct);
-
         var now = DateTimeOffset.UtcNow;
-        lesson.EmbeddingStatus = "Synced";
-        lesson.LastEmbeddedAt = now;
-        await db.SaveChangesAsync(ct);
 
-        return new LessonEmbedResponse(lesson.Id, lesson.EmbeddingStatus, vectors.Count, now);
+        return new LessonEmbedResponse(lesson.Id, "Synced", vectors.Count, now);
     }
 
     // 2.13. Quản trị Tài liệu đính kèm
@@ -1016,6 +1004,7 @@ public sealed class AdminLearningService(
 
         return await resourcesQuery
             .OrderByDescending(r => r.CreatedAt)
+            .Take(500)
             .Select(r => new AdminLearningResourceDto(
                 r.Id,
                 r.LessonId,
@@ -1059,16 +1048,18 @@ public sealed class AdminLearningService(
     }
 
     public async Task<AdminLearningResourceDto> UpdateResourceAsync(
+        Guid lessonId,
         Guid resourceId,
         UpsertResourceRequest request,
         CancellationToken ct = default)
     {
-        var resource = await db.LearningResources.FirstOrDefaultAsync(r => r.Id == resourceId, ct)
-            ?? throw new NotFoundException("Không tìm thấy tài liệu đính kèm.", "RESOURCE_NOT_FOUND");
+        var resource = await db.LearningResources
+            .FirstOrDefaultAsync(r => r.Id == resourceId && r.LessonId == lessonId, ct)
+            ?? throw new NotFoundException("Không tìm thấy tài liệu đính kèm thuộc bài học này.", "RESOURCE_NOT_FOUND");
 
-        var (lessonTitle, title, resourceType, url, fileSizeBytes) = await ValidateResourceRequestAsync(request, ct);
+        var (lessonTitle, title, resourceType, url, fileSizeBytes) =
+            await ValidateResourceRequestAsync(request with { LessonId = lessonId }, ct);
 
-        resource.LessonId = request.LessonId;
         resource.Title = title;
         resource.ResourceType = resourceType;
         resource.Url = url;
@@ -1087,10 +1078,11 @@ public sealed class AdminLearningService(
             resource.CreatedAt);
     }
 
-    public async Task DeleteResourceAsync(Guid resourceId, CancellationToken ct = default)
+    public async Task DeleteResourceAsync(Guid lessonId, Guid resourceId, CancellationToken ct = default)
     {
-        var resource = await db.LearningResources.FirstOrDefaultAsync(r => r.Id == resourceId, ct)
-            ?? throw new NotFoundException("Không tìm thấy tài liệu đính kèm.", "RESOURCE_NOT_FOUND");
+        var resource = await db.LearningResources
+            .FirstOrDefaultAsync(r => r.Id == resourceId && r.LessonId == lessonId, ct)
+            ?? throw new NotFoundException("Không tìm thấy tài liệu đính kèm thuộc bài học này.", "RESOURCE_NOT_FOUND");
 
         db.LearningResources.Remove(resource);
         await db.SaveChangesAsync(ct);
@@ -1104,34 +1096,16 @@ public sealed class AdminLearningService(
         long fileSize,
         CancellationToken ct = default)
     {
-        if (fileSize <= 0 || fileSize > MaxThumbnailSizeBytes)
-        {
-            throw new AppException("Ảnh thumbnail phải nhỏ hơn hoặc bằng 5MB.", 400, "INVALID_FILE_SIZE");
-        }
+        var validatedImage = await ImageUploadValidator.ValidateAsync(
+            fileStream,
+            fileName,
+            fileSize,
+            MaxThumbnailSizeBytes,
+            "Ảnh thumbnail phải nhỏ hơn hoặc bằng 5MB.",
+            ct: ct);
 
-        var ext = Path.GetExtension(fileName ?? string.Empty).ToLowerInvariant();
-        if (!AllowedThumbnailContentTypes.TryGetValue(ext, out var canonicalContentType))
-        {
-            throw new AppException("Chỉ hỗ trợ định dạng ảnh .jpg, .jpeg, .png hoặc .webp.", 400, "INVALID_FILE_TYPE");
-        }
-
-        // Validate actual file header bytes to reject disguised non-image uploads.
-        if (!fileStream.CanSeek)
-        {
-            throw new AppException("Luồng tệp tải lên không hợp lệ.", 400, "INVALID_FILE_TYPE");
-        }
-
-        var headerBuf = new byte[12];
-        var readLen = await fileStream.ReadAsync(headerBuf, 0, headerBuf.Length, ct);
-        fileStream.Position = 0;
-
-        if (!IsValidImageSignature(headerBuf, readLen, ext))
-        {
-            throw new AppException("Nội dung tệp không khớp định dạng ảnh hợp lệ.", 400, "INVALID_FILE_TYPE");
-        }
-
-        var objectName = $"thumbnails/{Guid.NewGuid():N}-{DateTimeOffset.UtcNow.ToUnixTimeSeconds()}{ext}";
-        var url = await storageService.UploadFileAsync(fileStream, objectName, canonicalContentType, fileSize, ct);
+        var objectName = $"thumbnails/{Guid.NewGuid():N}-{DateTimeOffset.UtcNow.ToUnixTimeSeconds()}{validatedImage.Extension}";
+        var url = await storageService.UploadFileAsync(fileStream, objectName, validatedImage.CanonicalContentType, fileSize, ct);
         return new UploadThumbnailResponse(url);
     }
 
@@ -1293,9 +1267,20 @@ public sealed class AdminLearningService(
         UpsertLessonRequest request,
         CancellationToken ct)
     {
-        var normalizedType = string.Equals(request.LessonType?.Trim(), "Practice", StringComparison.OrdinalIgnoreCase)
-            ? "Practice"
-            : "Theory";
+        var rawType = request.LessonType?.Trim();
+        string normalizedType;
+        if (string.IsNullOrEmpty(rawType) || string.Equals(rawType, "Theory", StringComparison.OrdinalIgnoreCase))
+        {
+            normalizedType = "Theory";
+        }
+        else if (string.Equals(rawType, "Practice", StringComparison.OrdinalIgnoreCase))
+        {
+            normalizedType = "Practice";
+        }
+        else
+        {
+            throw new AppException("Loại bài học chỉ được phép là Theory hoặc Practice.", 400, "VALIDATION_ERROR");
+        }
 
         if (normalizedType == "Practice")
         {
@@ -1337,53 +1322,6 @@ public sealed class AdminLearningService(
         {
             throw new ConflictException(message, errorCode);
         }
-    }
-
-    private async Task<float[]> RequestEmbeddingVectorAsync(string baseUrl, string apiKey, string content, CancellationToken ct)
-    {
-        var separator = baseUrl.Contains('?', StringComparison.Ordinal) ? "&" : "?";
-        var endpoint = $"{baseUrl}{separator}key={Uri.EscapeDataString(apiKey)}";
-
-        using var response = await httpClient.PostAsJsonAsync(
-            endpoint,
-            new
-            {
-                content = new { parts = new[] { new { text = content } } },
-                outputDimensionality = EmbeddingDimensions
-            },
-            ct);
-
-        if (!response.IsSuccessStatusCode)
-        {
-            throw new AppException(
-                "Nhà cung cấp Embedding trả về lỗi khi vector hóa bài học.",
-                503,
-                "EMBEDDING_PROVIDER_ERROR");
-        }
-
-        await using var stream = await response.Content.ReadAsStreamAsync(ct);
-        using var doc = await JsonDocument.ParseAsync(stream, cancellationToken: ct);
-
-        if (!doc.RootElement.TryGetProperty("embedding", out var embEl) ||
-            !embEl.TryGetProperty("values", out var valuesEl) ||
-            valuesEl.ValueKind != JsonValueKind.Array)
-        {
-            throw new AppException(
-                "Phản hồi từ dịch vụ Embedding không đúng định dạng.",
-                503,
-                "EMBEDDING_PROVIDER_ERROR");
-        }
-
-        var values = valuesEl.EnumerateArray().Select(e => e.GetSingle()).ToArray();
-        if (values.Length != EmbeddingDimensions)
-        {
-            throw new AppException(
-                $"Kích thước vector trả về ({values.Length}) không khớp chuẩn hệ thống ({EmbeddingDimensions}).",
-                503,
-                "EMBEDDING_DIMENSION_MISMATCH");
-        }
-
-        return values;
     }
 
     private static List<string> SplitMarkdownIntoChunks(string markdown, int maxChars)
@@ -1433,21 +1371,6 @@ public sealed class AdminLearningService(
         }
 
         return chunks;
-    }
-
-    private static bool IsValidImageSignature(byte[] header, int length, string ext)
-    {
-        return ext switch
-        {
-            ".jpg" or ".jpeg" => length >= 3 && header[0] == 0xFF && header[1] == 0xD8 && header[2] == 0xFF,
-            ".png" => length >= 8 &&
-                      header[0] == 0x89 && header[1] == 0x50 && header[2] == 0x4E && header[3] == 0x47 &&
-                      header[4] == 0x0D && header[5] == 0x0A && header[6] == 0x1A && header[7] == 0x0A,
-            ".webp" => length >= 12 &&
-                       header[0] == 0x52 && header[1] == 0x49 && header[2] == 0x46 && header[3] == 0x46 &&
-                       header[8] == 0x57 && header[9] == 0x45 && header[10] == 0x42 && header[11] == 0x50,
-            _ => false
-        };
     }
 
     public async Task<IReadOnlyList<AdminCourseReviewDto>> GetCourseReviewsAsync(

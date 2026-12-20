@@ -19,13 +19,11 @@ namespace CodeLearn.Learning.Services.Client;
 public sealed partial class LearningService(
     ILearningDbContext db,
     IRedisCacheService cache,
-    IConfiguration configuration,
-    ILogger<LearningService> logger,
+    IYouTubeStatsClient youTubeStatsClient,
     INotificationDispatcher notificationDispatcher) : ILearningService
 {
     private const int MaxHeartbeatCreditSeconds = 20;
     private static readonly TimeSpan StudySessionTtl = TimeSpan.FromDays(7);
-    private static readonly HttpClient YouTubeHttpClient = new() { Timeout = TimeSpan.FromSeconds(5) };
 
     private sealed record LessonStudySessionState(int AccumulatedSeconds, long LastHeartbeatUnixSeconds);
     public async Task<IReadOnlyList<CategoryDto>> GetCategoriesAsync(CancellationToken ct = default)
@@ -83,7 +81,7 @@ public sealed partial class LearningService(
 
         if (parsedSearch is not null)
         {
-            // Project only lightweight searchable fields to run accent-insensitive multi-token ranking without DB extensions.
+            // Chỉ lấy các trường cần tìm kiếm để xếp hạng không dấu bằng C# mà không phụ thuộc extension DB.
             var candidates = await coursesQuery
                 .Select(c => new
                 {
@@ -573,7 +571,7 @@ public sealed partial class LearningService(
         }
         catch (DbUpdateException ex) when (ex.InnerException is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation })
         {
-            // Handles concurrent enrollment requests hitting the composite PK (user_id, course_id).
+            // Request đăng ký song song khác đã chèn trùng khóa chính (user_id, course_id).
             throw new ConflictException("Bạn đã đăng ký khóa học này rồi.", "ALREADY_ENROLLED");
         }
 
@@ -715,7 +713,7 @@ public sealed partial class LearningService(
         {
             var studyState = await LoadStudySessionAsync(userId, lessonId);
             var accumulated = studyState?.AccumulatedSeconds ?? 0;
-            // Reset anchor timestamp on page open/reload so away time is never credited.
+            // Đặt lại mốc thời gian khi mở hoặc tải lại trang để không cộng dồn thời gian rời tab.
             await SaveStudySessionAsync(userId, lessonId, new LessonStudySessionState(accumulated, now.ToUnixTimeSeconds()));
             remainingStudySeconds = Math.Max(0, minStudySeconds - accumulated);
         }
@@ -821,13 +819,32 @@ public sealed partial class LearningService(
         }
 
         var minStudySeconds = CalculateMinimumStudySeconds(lessonInfo.DurationMinutes);
-        var isCompleted = await db.LessonProgresses
+        var publishedLessonIds = await db.Lessons
             .AsNoTracking()
-            .AnyAsync(lp => lp.UserId == userId && lp.LessonId == lessonId && lp.IsCompleted, ct);
+            .Where(l => l.Chapter.CourseId == lessonInfo.CourseId && l.IsPublished)
+            .OrderBy(l => l.Chapter.OrderIndex)
+            .ThenBy(l => l.OrderIndex)
+            .Select(l => l.Id)
+            .ToListAsync(ct);
 
-        if (isCompleted)
+        var completedLessonIds = (await db.LessonProgresses
+            .AsNoTracking()
+            .Where(lp => lp.UserId == userId && lp.IsCompleted && publishedLessonIds.Contains(lp.LessonId))
+            .Select(lp => lp.LessonId)
+            .ToListAsync(ct))
+            .ToHashSet();
+
+        if (completedLessonIds.Contains(lessonId))
         {
             return new LessonHeartbeatDto(minStudySeconds, minStudySeconds, 0);
+        }
+
+        var lockedLessonIds = ComputeLockedLessonIds(publishedLessonIds, completedLessonIds, bypassLock: false);
+        if (lockedLessonIds.Contains(lessonId))
+        {
+            throw new ForbiddenException(
+                "Bạn cần hoàn thành bài học trước đó để mở khóa bài học này.",
+                "LESSON_LOCKED");
         }
 
         var nowUnix = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
@@ -839,7 +856,7 @@ public sealed partial class LearningService(
             var elapsed = nowUnix - state.LastHeartbeatUnixSeconds;
             if (elapsed > 0)
             {
-                // Cap per-heartbeat credit to prevent away-time or tab-closed accumulation.
+                // Giới hạn số giây cộng mỗi nhịp heartbeat để tránh gian lận khi rời trang.
                 var credit = (int)Math.Min(elapsed, MaxHeartbeatCreditSeconds);
                 accumulated = Math.Min(minStudySeconds, accumulated + credit);
             }
@@ -929,7 +946,7 @@ public sealed partial class LearningService(
                     "LESSON_LOCKED");
             }
 
-            // Enforce minimum active study time (60% of lesson duration) tracked via Redis heartbeats.
+            // Yêu cầu học thực tế tối thiểu 60% thời lượng bài dựa trên các nhịp heartbeat lưu ở Redis.
             if (progress?.IsCompleted != true)
             {
                 var minStudySeconds = CalculateMinimumStudySeconds(lessonInfo.DurationMinutes);
@@ -976,7 +993,7 @@ public sealed partial class LearningService(
             if (request.IsCompleted)
             {
                 progress.LastAccessedAt = now;
-                // Preserve original CompletedAt when the user submits isCompleted=true repeatedly.
+                // Giữ nguyên mốc CompletedAt ban đầu nếu học viên bấm hoàn thành lại nhiều lần.
                 if (!progress.IsCompleted || progress.CompletedAt is null)
                 {
                     progress.CompletedAt = now;
@@ -1142,7 +1159,7 @@ public sealed partial class LearningService(
             .Cast<string>()
             .ToList();
 
-        var statsMap = await FetchYouTubeStatsAsync(videoIds, ct);
+        var statsMap = await youTubeStatsClient.FetchVideoStatsAsync(videoIds, ct);
 
         return rows.Select(r =>
         {
@@ -1164,144 +1181,6 @@ public sealed partial class LearningService(
                 stats?.LikeCount,
                 stats?.CommentCount);
         }).ToList();
-    }
-
-    private sealed record YouTubeVideoStats(
-        string? DurationText,
-        long? ViewCount,
-        long? LikeCount,
-        long? CommentCount);
-
-    private async Task<Dictionary<string, YouTubeVideoStats>> FetchYouTubeStatsAsync(
-        IReadOnlyList<string> videoIds,
-        CancellationToken ct)
-    {
-        var result = new Dictionary<string, YouTubeVideoStats>(StringComparer.Ordinal);
-        if (videoIds.Count == 0)
-        {
-            return result;
-        }
-
-        var apiKey = configuration["YouTube:ApiKey"];
-        if (string.IsNullOrWhiteSpace(apiKey))
-        {
-            logger.LogWarning("Chưa cấu hình YouTube:ApiKey nên bỏ qua lấy thống kê YouTube.");
-            return result;
-        }
-
-        var missingIds = new List<string>();
-        foreach (var id in videoIds)
-        {
-            try
-            {
-                var cached = await cache.GetAsync($"youtube:video:{id}");
-                if (!string.IsNullOrWhiteSpace(cached))
-                {
-                    var parsed = JsonSerializer.Deserialize<YouTubeVideoStats>(cached);
-                    if (parsed is not null)
-                    {
-                        result[id] = parsed;
-                        continue;
-                    }
-                }
-            }
-            catch
-            {
-                // Redis unavailable: fall through to API fetch.
-            }
-
-            missingIds.Add(id);
-        }
-
-        if (missingIds.Count == 0)
-        {
-            return result;
-        }
-
-        try
-        {
-            var idsParam = Uri.EscapeDataString(string.Join(",", missingIds));
-            var url = $"https://www.googleapis.com/youtube/v3/videos?part=statistics,contentDetails&id={idsParam}&key={Uri.EscapeDataString(apiKey)}";
-
-            using var response = await YouTubeHttpClient.GetAsync(url, ct);
-            if (!response.IsSuccessStatusCode)
-            {
-                var body = await response.Content.ReadAsStringAsync(ct);
-                logger.LogWarning("YouTube API trả về {StatusCode}: {Body}", (int)response.StatusCode, body);
-                return result;
-            }
-
-            await using var stream = await response.Content.ReadAsStreamAsync(ct);
-            using var doc = await JsonDocument.ParseAsync(stream, cancellationToken: ct);
-
-            if (!doc.RootElement.TryGetProperty("items", out var items))
-            {
-                return result;
-            }
-
-            foreach (var item in items.EnumerateArray())
-            {
-                var id = item.TryGetProperty("id", out var idProp) ? idProp.GetString() : null;
-                if (string.IsNullOrWhiteSpace(id)) continue;
-
-                string? durationText = null;
-                if (item.TryGetProperty("contentDetails", out var details) &&
-                    details.TryGetProperty("duration", out var durProp))
-                {
-                    durationText = FormatIsoDuration(durProp.GetString());
-                }
-
-                long? views = null;
-                long? likes = null;
-                long? comments = null;
-                if (item.TryGetProperty("statistics", out var stats))
-                {
-                    views = ParseLongProp(stats, "viewCount");
-                    likes = ParseLongProp(stats, "likeCount");
-                    comments = ParseLongProp(stats, "commentCount");
-                }
-
-                var entry = new YouTubeVideoStats(durationText, views, likes, comments);
-                result[id] = entry;
-
-                try
-                {
-                    await cache.SetAsync($"youtube:video:{id}", JsonSerializer.Serialize(entry), TimeSpan.FromHours(6));
-                }
-                catch
-                {
-                    // Ignore cache write errors.
-                }
-            }
-        }
-        catch
-        {
-            // Ignore transient YouTube API failures so homepage remains available.
-        }
-
-        return result;
-    }
-
-    private static long? ParseLongProp(JsonElement obj, string propName)
-    {
-        if (!obj.TryGetProperty(propName, out var prop)) return null;
-        return long.TryParse(prop.GetString(), out var value) ? value : null;
-    }
-
-    private static string? FormatIsoDuration(string? isoDuration)
-    {
-        if (string.IsNullOrWhiteSpace(isoDuration)) return null;
-        try
-        {
-            var ts = XmlConvert.ToTimeSpan(isoDuration);
-            return ts.TotalHours >= 1
-                ? $"{(int)ts.TotalHours}:{ts.Minutes:D2}:{ts.Seconds:D2}"
-                : $"{ts.Minutes:D2}:{ts.Seconds:D2}";
-        }
-        catch
-        {
-            return null;
-        }
     }
 
     private static string? TryExtractYouTubeId(string? url)
