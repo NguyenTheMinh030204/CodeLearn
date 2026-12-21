@@ -35,13 +35,21 @@ public sealed class RedisCacheService(IConnectionMultiplexer connectionMultiplex
         return await _db.KeyExistsAsync(key);
     }
 
+    private const string IncrementWithExpiryLua = """
+        local current = redis.call('INCR', KEYS[1])
+        if current == 1 and tonumber(ARGV[1]) > 0 then
+            redis.call('PEXPIRE', KEYS[1], ARGV[1])
+        end
+        return current
+        """;
+
     public async Task<long> IncrementAsync(string key, TimeSpan? expiry = null)
     {
-        var count = await _db.StringIncrementAsync(key);
-        if (count == 1 && expiry.HasValue)
-        {
-            await _db.KeyExpireAsync(key, expiry);
-        }
-        return count;
+        var ttlMs = expiry.HasValue ? (long)Math.Ceiling(expiry.Value.TotalMilliseconds) : 0L;
+        var result = await _db.ScriptEvaluateAsync(
+            IncrementWithExpiryLua,
+            [(RedisKey)key],
+            [ttlMs]);
+        return (long)result;
     }
 }

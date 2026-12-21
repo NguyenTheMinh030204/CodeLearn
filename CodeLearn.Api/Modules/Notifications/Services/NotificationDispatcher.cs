@@ -58,7 +58,14 @@ public sealed class NotificationDispatcher(
             return;
         }
 
-        foreach (var entity in entities)
+        // Đẩy SignalR theo lô song song để không làm chậm request khi broadcast hàng loạt.
+        const int dispatchBatchSize = 50;
+        foreach (var batch in entities.Chunk(dispatchBatchSize))
+        {
+            await Task.WhenAll(batch.Select(SendRealtimeSafeAsync));
+        }
+
+        async Task SendRealtimeSafeAsync(Notification entity)
         {
             try
             {

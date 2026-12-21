@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using CodeLearn.Shared.Storage;
 using Minio;
 using Minio.DataModel.Args;
@@ -8,6 +9,9 @@ public sealed class MinioStorageService(
     IMinioClient minioClient,
     IConfiguration configuration) : IStorageService
 {
+    private static readonly ConcurrentDictionary<string, byte> EnsuredBuckets = new(StringComparer.Ordinal);
+    private static readonly SemaphoreSlim BucketInitLock = new(1, 1);
+
     public async Task<string> UploadFileAsync(
         Stream stream,
         string objectName,
@@ -19,31 +23,7 @@ public sealed class MinioStorageService(
         var endpoint = configuration["MinIO:Endpoint"] ?? "localhost:9000";
         var useSsl = configuration.GetValue<bool>("MinIO:UseSSL");
 
-        var bucketExists = await minioClient.BucketExistsAsync(
-            new BucketExistsArgs().WithBucket(bucket), ct);
-
-        if (!bucketExists)
-        {
-            await minioClient.MakeBucketAsync(
-                new MakeBucketArgs().WithBucket(bucket), ct);
-
-            // Cho phép đọc công khai các tệp media (avatar, thumbnail) trực tiếp từ trình duyệt.
-            var policyJson = $$"""
-            {
-              "Version": "2012-10-17",
-              "Statement": [
-                {
-                  "Effect": "Allow",
-                  "Principal": { "AWS": ["*"] },
-                  "Action": ["s3:GetObject"],
-                  "Resource": ["arn:aws:s3:::{{bucket}}/*"]
-                }
-              ]
-            }
-            """;
-            await minioClient.SetPolicyAsync(
-                new SetPolicyArgs().WithBucket(bucket).WithPolicy(policyJson), ct);
-        }
+        await EnsureBucketExistsAsync(bucket, ct);
 
         await minioClient.PutObjectAsync(
             new PutObjectArgs()
@@ -92,5 +72,54 @@ public sealed class MinioStorageService(
 
         await minioClient.RemoveObjectAsync(
             new RemoveObjectArgs().WithBucket(bucket).WithObject(objectName), ct);
+    }
+
+    private async Task EnsureBucketExistsAsync(string bucket, CancellationToken ct)
+    {
+        if (EnsuredBuckets.ContainsKey(bucket))
+        {
+            return;
+        }
+
+        await BucketInitLock.WaitAsync(ct);
+        try
+        {
+            if (EnsuredBuckets.ContainsKey(bucket))
+            {
+                return;
+            }
+
+            var bucketExists = await minioClient.BucketExistsAsync(
+                new BucketExistsArgs().WithBucket(bucket), ct);
+
+            if (!bucketExists)
+            {
+                await minioClient.MakeBucketAsync(
+                    new MakeBucketArgs().WithBucket(bucket), ct);
+
+                // Cho phép đọc công khai các tệp media (avatar, thumbnail) trực tiếp từ trình duyệt.
+                var policyJson = $$"""
+                {
+                  "Version": "2012-10-17",
+                  "Statement": [
+                    {
+                      "Effect": "Allow",
+                      "Principal": { "AWS": ["*"] },
+                      "Action": ["s3:GetObject"],
+                      "Resource": ["arn:aws:s3:::{{bucket}}/*"]
+                    }
+                  ]
+                }
+                """;
+                await minioClient.SetPolicyAsync(
+                    new SetPolicyArgs().WithBucket(bucket).WithPolicy(policyJson), ct);
+            }
+
+            EnsuredBuckets.TryAdd(bucket, 0);
+        }
+        finally
+        {
+            BucketInitLock.Release();
+        }
     }
 }
