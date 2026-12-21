@@ -3,6 +3,7 @@ using System.Threading.Channels;
 using CodeLearn.Judge.Data;
 using CodeLearn.Judge.DTOs.Admin;
 using CodeLearn.Judge.Entities;
+using CodeLearn.Shared.Caching;
 using CodeLearn.Shared.Notifications;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -366,6 +367,8 @@ public sealed class JudgeQueueService(
 
         if (submission.ContestId.HasValue)
         {
+            var cache = scope.ServiceProvider.GetRequiredService<IRedisCacheService>();
+            await cache.DeleteAsync(RedisCacheKeys.ContestStandings(submission.ContestId.Value));
             await NotifyContestStandingsSafeAsync(submission.ContestId.Value, ct);
         }
     }

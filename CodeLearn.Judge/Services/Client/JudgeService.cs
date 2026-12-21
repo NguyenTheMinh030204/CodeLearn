@@ -1,8 +1,10 @@
 using System.Security.Cryptography;
+using System.Text.Json;
 using CodeLearn.Judge.Data;
 using CodeLearn.Judge.DTOs.Client;
 using CodeLearn.Judge.Entities;
 using CodeLearn.Judge.Services.Judge;
+using CodeLearn.Shared.Caching;
 using CodeLearn.Shared.Exceptions;
 using CodeLearn.Shared.Models;
 using Microsoft.EntityFrameworkCore;
@@ -13,14 +15,27 @@ namespace CodeLearn.Judge.Services.Client;
 public sealed class JudgeService(
     IJudgeDbContext db,
     IJudge0Client judge0Client,
-    IJudgeSubmissionQueue submissionQueue) : IJudgeService
+    IJudgeSubmissionQueue submissionQueue,
+    IRedisCacheService cache) : IJudgeService
 {
     private const int MaxSourceCodeLength = 64 * 1024;
     private const int MaxCustomInputLength = 64 * 1024;
+    private static readonly TimeSpan ActiveLanguagesCacheTtl = TimeSpan.FromHours(2);
+    private static readonly TimeSpan SubmitLockTtl = TimeSpan.FromSeconds(2);
 
     public async Task<IReadOnlyList<ProgrammingLanguageDto>> GetActiveLanguagesAsync(CancellationToken ct = default)
     {
-        return await db.ProgrammingLanguages
+        var cachedJson = await cache.GetAsync(RedisCacheKeys.ActiveLanguages);
+        if (!string.IsNullOrEmpty(cachedJson))
+        {
+            var cached = JsonSerializer.Deserialize<List<ProgrammingLanguageDto>>(cachedJson);
+            if (cached is not null)
+            {
+                return cached;
+            }
+        }
+
+        var items = await db.ProgrammingLanguages
             .AsNoTracking()
             .Where(l => l.IsActive)
             .OrderBy(l => l.Name)
@@ -33,6 +48,9 @@ public sealed class JudgeService(
                 l.DefaultTemplate,
                 l.IsActive))
             .ToListAsync(ct);
+
+        await cache.SetAsync(RedisCacheKeys.ActiveLanguages, JsonSerializer.Serialize(items), ActiveLanguagesCacheTtl);
+        return items;
     }
 
     public async Task<PaginatedResult<ProblemListItemDto>> GetProblemsAsync(
@@ -466,6 +484,19 @@ public sealed class JudgeService(
         }
 
         var (problem, language) = await ValidateProblemAndLanguageAsync(request.ProblemId, request.LanguageId, ct);
+
+        // Chặn bấm đúp nút nộp bài liên tiếp trong 2 giây trước khi tạo bản ghi mới.
+        var acquired = await cache.TryAcquireLockAsync(
+            RedisCacheKeys.SubmitLock(userId, problem.Id),
+            "1",
+            SubmitLockTtl);
+        if (!acquired)
+        {
+            throw new ConflictException(
+                "Bạn vừa gửi yêu cầu nộp bài cho bài tập này, vui lòng đợi vài giây.",
+                "DUPLICATE_SUBMIT_LOCK");
+        }
+
         var now = DateTimeOffset.UtcNow;
 
         bool isOvertime;

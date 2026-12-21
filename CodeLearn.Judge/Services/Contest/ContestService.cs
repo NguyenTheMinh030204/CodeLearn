@@ -1,7 +1,9 @@
 using System.Security.Cryptography;
+using System.Text.Json;
 using CodeLearn.Judge.Data;
 using CodeLearn.Judge.DTOs.Contest;
 using CodeLearn.Judge.Entities;
+using CodeLearn.Shared.Caching;
 using CodeLearn.Shared.Exceptions;
 using CodeLearn.Shared.Notifications;
 using Microsoft.EntityFrameworkCore;
@@ -11,8 +13,12 @@ namespace CodeLearn.Judge.Services.Contest;
 
 public sealed class ContestService(
     IJudgeDbContext db,
-    INotificationDispatcher notificationDispatcher) : IContestService
+    INotificationDispatcher notificationDispatcher,
+    IRedisCacheService cache) : IContestService
 {
+    private static readonly TimeSpan StandingsCacheTtl = TimeSpan.FromSeconds(15);
+    private static readonly TimeSpan PublishedContestsCacheTtl = TimeSpan.FromSeconds(30);
+
     private static readonly HashSet<string> NonPenalizedStatuses = new(StringComparer.Ordinal)
     {
         "Pending",
@@ -75,6 +81,9 @@ public sealed class ContestService(
             return;
         }
 
+        await cache.DeleteAsync(RedisCacheKeys.PublishedContests);
+        await cache.DeleteAsync(RedisCacheKeys.ContestStandings(contestId));
+
         await notificationDispatcher.DispatchAsync(new NotificationMessage(
             userId,
             NotificationCategories.Exercise,
@@ -88,6 +97,30 @@ public sealed class ContestService(
         Guid? currentUserId,
         CancellationToken ct = default)
     {
+        var now = DateTimeOffset.UtcNow;
+        var cacheKey = RedisCacheKeys.ContestStandings(contestId);
+        var cachedJson = await cache.GetAsync(cacheKey);
+        if (!string.IsNullOrEmpty(cachedJson))
+        {
+            var cached = JsonSerializer.Deserialize<ContestStandingsDto>(cachedJson);
+            if (cached is not null && !(now >= cached.StartAt && cached.Problems.Count == 0))
+            {
+                if (!currentUserId.HasValue)
+                {
+                    return cached;
+                }
+
+                var personalizedRows = cached.Rows
+                    .Select(r => r with { IsCurrentUser = r.UserId == currentUserId.Value })
+                    .ToList();
+                return cached with
+                {
+                    Status = ComputeStatus(cached.StartAt, cached.EndAt, now),
+                    Rows = personalizedRows
+                };
+            }
+        }
+
         var contest = await db.Contests
             .AsNoTracking()
             .Where(c => c.Id == contestId && c.IsPublished)
@@ -117,7 +150,6 @@ public sealed class ContestService(
             .FirstOrDefaultAsync(ct)
             ?? throw new NotFoundException("Không tìm thấy kỳ thi.", "CONTEST_NOT_FOUND");
 
-        var now = DateTimeOffset.UtcNow;
         var visibleProblems = now < contest.StartAt
             ? new List<ContestProblemItemDto>()
             : contest.Problems;
@@ -220,9 +252,9 @@ public sealed class ContestService(
             rawRows.Add(new RawStandingRow(uid, fullName, solvedCount, totalPenalty, lastAcMinutes, cells));
         }
 
-        var ordered = RankStandings(rawRows, currentUserId);
+        var baseOrdered = RankStandings(rawRows, currentUserId: null);
 
-        return new ContestStandingsDto(
+        var baseStandings = new ContestStandingsDto(
             contest.Id,
             contest.Code,
             contest.Title,
@@ -231,7 +263,21 @@ public sealed class ContestService(
             contest.StartAt,
             contest.EndAt,
             visibleProblems,
-            ordered);
+            baseOrdered);
+
+        await cache.SetAsync(cacheKey, JsonSerializer.Serialize(baseStandings), StandingsCacheTtl);
+
+        if (!currentUserId.HasValue)
+        {
+            return baseStandings;
+        }
+
+        return baseStandings with
+        {
+            Rows = baseOrdered
+                .Select(r => r with { IsCurrentUser = r.UserId == currentUserId.Value })
+                .ToList()
+        };
     }
 
     public Task<IReadOnlyList<ContestSummaryDto>> GetAdminContestsAsync(CancellationToken ct = default)
@@ -280,6 +326,7 @@ public sealed class ContestService(
             await db.SaveChangesAsync(ct);
         }
 
+        await cache.DeleteAsync(RedisCacheKeys.PublishedContests);
         var list = await LoadContestsAsync(publishedOnly: false, currentUserId: null, ct, contest.Id);
         return list.First();
     }
@@ -332,6 +379,8 @@ public sealed class ContestService(
             contest.EndAt = requestedEndAt;
             contest.IsPublished = request.IsPublished;
             await db.SaveChangesAsync(ct);
+            await cache.DeleteAsync(RedisCacheKeys.PublishedContests);
+            await cache.DeleteAsync(RedisCacheKeys.ContestStandings(contestId));
 
             var updatedList = await LoadContestsAsync(publishedOnly: false, currentUserId: null, ct, contestId);
             return updatedList.First();
@@ -362,6 +411,8 @@ public sealed class ContestService(
         await db.ContestProblems.AddRangeAsync(newProblems, ct);
         await db.SaveChangesAsync(ct);
         await tx.CommitAsync(ct);
+        await cache.DeleteAsync(RedisCacheKeys.PublishedContests);
+        await cache.DeleteAsync(RedisCacheKeys.ContestStandings(contestId));
 
         var list = await LoadContestsAsync(publishedOnly: false, currentUserId: null, ct, contestId);
         return list.First();
@@ -407,6 +458,9 @@ public sealed class ContestService(
                 "Không thể xóa kỳ thi đã có thí sinh tham gia hoặc bài nộp.",
                 "CONTEST_HAS_PARTICIPANTS");
         }
+
+        await cache.DeleteAsync(RedisCacheKeys.PublishedContests);
+        await cache.DeleteAsync(RedisCacheKeys.ContestStandings(contestId));
     }
 
     public async Task<IReadOnlyList<AdminContestParticipantDto>> GetAdminParticipantsAsync(
@@ -582,6 +636,9 @@ public sealed class ContestService(
 
             throw new NotFoundException("Không tìm thấy thí sinh trong kỳ thi.", "CONTEST_PARTICIPANT_NOT_FOUND");
         }
+
+        await cache.DeleteAsync(RedisCacheKeys.PublishedContests);
+        await cache.DeleteAsync(RedisCacheKeys.ContestStandings(contestId));
     }
 
     private async Task<(
@@ -643,55 +700,93 @@ public sealed class ContestService(
         return (title, description, penaltyMinutes, ordered);
     }
 
+    private sealed record CachedContestProblemRow(
+        Guid ProblemId,
+        string Label,
+        int OrderIndex,
+        int Points,
+        string ProblemCode,
+        string ProblemTitle,
+        string Difficulty);
+
+    private sealed record CachedContestRow(
+        Guid Id,
+        string Code,
+        string Title,
+        string? Description,
+        DateTimeOffset StartAt,
+        DateTimeOffset EndAt,
+        int PenaltyMinutes,
+        bool IsPublished,
+        DateTimeOffset CreatedAt,
+        DateTimeOffset UpdatedAt,
+        int ParticipantCount,
+        List<CachedContestProblemRow> Problems);
+
     private async Task<IReadOnlyList<ContestSummaryDto>> LoadContestsAsync(
         bool publishedOnly,
         Guid? currentUserId,
         CancellationToken ct,
         Guid? singleContestId = null)
     {
-        var query = db.Contests.AsNoTracking().AsQueryable();
-
-        if (singleContestId.HasValue)
-        {
-            query = query.Where(c => c.Id == singleContestId.Value);
-        }
-        if (publishedOnly)
-        {
-            query = query.Where(c => c.IsPublished);
-        }
-
         var now = DateTimeOffset.UtcNow;
+        List<CachedContestRow>? rows = null;
+        var canUsePublishedCache = publishedOnly && !singleContestId.HasValue;
 
-        var rows = await query
-            .OrderByDescending(c => c.StartAt)
-            .Select(c => new
+        if (canUsePublishedCache)
+        {
+            var cachedJson = await cache.GetAsync(RedisCacheKeys.PublishedContests);
+            if (!string.IsNullOrEmpty(cachedJson))
             {
-                c.Id,
-                c.Code,
-                c.Title,
-                c.Description,
-                c.StartAt,
-                c.EndAt,
-                c.PenaltyMinutes,
-                c.IsPublished,
-                c.CreatedAt,
-                c.UpdatedAt,
-                ParticipantCount = c.Participants.Count,
-                Problems = c.Problems
-                    .OrderBy(cp => cp.OrderIndex)
-                    .Select(cp => new
-                    {
-                        cp.ProblemId,
-                        cp.Label,
-                        cp.OrderIndex,
-                        cp.Points,
-                        ProblemCode = cp.Problem.Code,
-                        ProblemTitle = cp.Problem.Title,
-                        cp.Problem.Difficulty
-                    })
-                    .ToList()
-            })
-            .ToListAsync(ct);
+                rows = JsonSerializer.Deserialize<List<CachedContestRow>>(cachedJson);
+            }
+        }
+
+        if (rows is null)
+        {
+            var query = db.Contests.AsNoTracking().AsQueryable();
+
+            if (singleContestId.HasValue)
+            {
+                query = query.Where(c => c.Id == singleContestId.Value);
+            }
+            if (publishedOnly)
+            {
+                query = query.Where(c => c.IsPublished);
+            }
+
+            rows = await query
+                .OrderByDescending(c => c.StartAt)
+                .Select(c => new CachedContestRow(
+                    c.Id,
+                    c.Code,
+                    c.Title,
+                    c.Description,
+                    c.StartAt,
+                    c.EndAt,
+                    c.PenaltyMinutes,
+                    c.IsPublished,
+                    c.CreatedAt,
+                    c.UpdatedAt,
+                    c.Participants.Count,
+                    c.Problems
+                        .OrderBy(cp => cp.OrderIndex)
+                        .Select(cp => new CachedContestProblemRow(
+                            cp.ProblemId,
+                            cp.Label,
+                            cp.OrderIndex,
+                            cp.Points,
+                            cp.Problem.Code,
+                            cp.Problem.Title,
+                            cp.Problem.Difficulty))
+                        .ToList()))
+                .ToListAsync(ct);
+
+            if (canUsePublishedCache)
+            {
+                await cache.SetAsync(RedisCacheKeys.PublishedContests, JsonSerializer.Serialize(rows), PublishedContestsCacheTtl);
+            }
+        }
 
         var registeredContestIds = new HashSet<Guid>();
         var mySubsByContestAndProblem = new Dictionary<(Guid ContestId, Guid ProblemId), (string Status, int Wrong, int? AcMinutes)>();

@@ -3,6 +3,7 @@ using CodeLearn.Judge.DTOs.Admin;
 using CodeLearn.Judge.DTOs.Client;
 using CodeLearn.Judge.Entities;
 using CodeLearn.Judge.Services.Judge;
+using CodeLearn.Shared.Caching;
 using CodeLearn.Shared.Exceptions;
 using CodeLearn.Shared.Models;
 using Microsoft.EntityFrameworkCore;
@@ -10,7 +11,7 @@ using Npgsql;
 
 namespace CodeLearn.Judge.Services.Admin;
 
-public sealed class AdminJudgeService(IJudgeDbContext db, IJudge0Client judge0Client) : IAdminJudgeService
+public sealed class AdminJudgeService(IJudgeDbContext db, IJudge0Client judge0Client, IRedisCacheService cache) : IAdminJudgeService
 {
     public async Task<IReadOnlyList<AdminProblemDto>> GetProblemsAsync(
         string? search = null,
@@ -530,6 +531,7 @@ public sealed class AdminJudgeService(IJudgeDbContext db, IJudge0Client judge0Cl
 
         db.ProgrammingLanguages.Add(lang);
         await db.SaveChangesAsync(ct);
+        await cache.DeleteAsync(RedisCacheKeys.ActiveLanguages);
 
         return new ProgrammingLanguageDto(
             lang.Id,
@@ -582,6 +584,7 @@ public sealed class AdminJudgeService(IJudgeDbContext db, IJudge0Client judge0Cl
         lang.IsActive = req.IsActive;
 
         await db.SaveChangesAsync(ct);
+        await cache.DeleteAsync(RedisCacheKeys.ActiveLanguages);
 
         return new ProgrammingLanguageDto(
             lang.Id,
@@ -603,6 +606,7 @@ public sealed class AdminJudgeService(IJudgeDbContext db, IJudge0Client judge0Cl
 
         lang.IsActive = isActive;
         await db.SaveChangesAsync(ct);
+        await cache.DeleteAsync(RedisCacheKeys.ActiveLanguages);
 
         return new ProgrammingLanguageDto(
             lang.Id,
