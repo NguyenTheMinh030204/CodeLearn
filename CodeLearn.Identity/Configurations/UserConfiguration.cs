@@ -28,6 +28,7 @@ public sealed class UserConfiguration : IEntityTypeConfiguration<User>
         builder.Property(x => x.PasswordHash).HasColumnName("password_hash").IsRequired();
         builder.Property(x => x.FullName).HasColumnName("full_name").HasMaxLength(150).IsRequired();
         builder.Property(x => x.PhoneNumber).HasColumnName("phone_number").HasMaxLength(20);
+        builder.HasIndex(x=>x.PhoneNumber).IsUnique().HasFilter("phone_number IS NOT NULL");
         builder.Property(x => x.Gender).HasColumnName("gender").HasMaxLength(20);
         builder.Property(x => x.DateOfBirth).HasColumnName("date_of_birth");
         builder.Property(x => x.AvatarUrl).HasColumnName("avatar_url");

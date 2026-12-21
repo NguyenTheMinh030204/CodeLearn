@@ -8,6 +8,7 @@ using CodeLearn.Shared.Storage;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
+using Npgsql;
 
 namespace CodeLearn.Identity.Services.Client;
 
@@ -39,6 +40,26 @@ public sealed class ProfileService(
         var fullName = IdentityInputValidator.NormalizeAndValidateFullName(request.FullName);
         var phoneNumber = IdentityInputValidator.NormalizeAndValidatePhoneNumber(request.PhoneNumber);
 
+        if(phoneNumber is not null)
+        {
+            var phoneExists = await db.Users.AsNoTracking()
+                .AnyAsync(u => u.PhoneNumber == phoneNumber && u.Id != userId, ct); 
+            
+            if(phoneExists)
+            {
+                throw new ConflictException("Số điện thoại này đã được sử dụng bởi tài khoản khác.", "PHONE_NUMBER_ALREADY_EXISTS");
+            }
+        }
+
+        {
+            var existingUser = await db.Users.AsNoTracking()
+                .FirstOrDefaultAsync(u => u.PhoneNumber == phoneNumber && u.Id != userId, ct);
+
+            if (existingUser is not null)
+            {
+                throw new AppException("Số điện thoại đã được sử dụng bởi người dùng khác.", 400, "PHONE_NUMBER_ALREADY_EXISTS");
+            }
+        }
         if (!string.IsNullOrWhiteSpace(request.Gender) && !AllowedGenders.Contains(request.Gender.Trim()))
         {
             throw new AppException("Giới tính phải thuộc giá trị Male, Female hoặc Other.", 400, "VALIDATION_ERROR");
@@ -79,7 +100,14 @@ public sealed class ProfileService(
         user.DateOfBirth = request.DateOfBirth;
         user.Bio = string.IsNullOrWhiteSpace(request.Bio) ? null : request.Bio.Trim();
 
-        await db.SaveChangesAsync(ct);
+        try
+        {
+            await db.SaveChangesAsync(ct);
+        }
+        catch(DbUpdateException ex) when (ex.InnerException is PostgresException {SqlState:PostgresErrorCodes.UniqueViolation})
+        {
+            throw new ConflictException("Số điện thoại này đã được sử dụng bởi tài khoản khác", "PHONE_NUMBER_ALREADY_EXISTS");
+        }
         return user.ToDto();
     }
 

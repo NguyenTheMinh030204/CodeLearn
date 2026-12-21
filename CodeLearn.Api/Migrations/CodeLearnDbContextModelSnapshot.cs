@@ -537,6 +537,10 @@ namespace CodeLearn.Api.Migrations
                     b.HasIndex("Email")
                         .IsUnique();
 
+                    b.HasIndex("PhoneNumber")
+                        .IsUnique()
+                        .HasFilter("phone_number IS NOT NULL");
+
                     b.ToTable("users", null, t =>
                         {
                             t.HasCheckConstraint("ck_users_gender", "gender IS NULL OR gender IN ('Male', 'Female', 'Other')");
