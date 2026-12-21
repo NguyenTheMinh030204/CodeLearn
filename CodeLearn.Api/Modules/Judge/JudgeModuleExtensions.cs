@@ -1,5 +1,4 @@
 using CodeLearn.Api.Data;
-using CodeLearn.Api.Modules.Judge.Endpoints;
 using CodeLearn.Api.Modules.Judge.Endpoints.Admin;
 using CodeLearn.Api.Modules.Judge.Endpoints.Client;
 using CodeLearn.Api.Modules.Judge.Hubs;
@@ -41,7 +40,8 @@ public static class JudgeModuleExtensions
     {
         app.MapJudgeClientEndpoints();
         app.MapAdminJudgeEndpoints();
-        app.MapContestEndpoints();
+        app.MapContestClientEndpoints();
+        app.MapAdminContestEndpoints();
         app.MapHub<JudgeHub>("/hubs/judge");
         return app;
     }

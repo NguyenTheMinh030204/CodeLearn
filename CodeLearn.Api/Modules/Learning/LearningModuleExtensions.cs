@@ -1,5 +1,4 @@
 using CodeLearn.Api.Data;
-using CodeLearn.Api.Modules.Learning.Endpoints;
 using CodeLearn.Api.Modules.Learning.Endpoints.Admin;
 using CodeLearn.Api.Modules.Learning.Endpoints.Client;
 using CodeLearn.Learning.Data;
@@ -34,7 +33,8 @@ public static class LearningModuleExtensions
     {
         app.MapLearningClientEndpoints();
         app.MapAdminLearningEndpoints();
-        app.MapRoadmapEndpoints();
+        app.MapRoadmapClientEndpoints();
+        app.MapAdminRoadmapEndpoints();
         return app;
     }
 }

@@ -3,23 +3,12 @@ using CodeLearn.Learning.DTOs;
 using CodeLearn.Learning.Services.Roadmap;
 using CodeLearn.Shared.Exceptions;
 
-namespace CodeLearn.Api.Modules.Learning.Endpoints;
+namespace CodeLearn.Api.Modules.Learning.Endpoints.Admin;
 
-public static class RoadmapEndpoints
+public static class AdminRoadmapEndpoints
 {
-    public static IEndpointRouteBuilder MapRoadmapEndpoints(this IEndpointRouteBuilder app)
+    public static IEndpointRouteBuilder MapAdminRoadmapEndpoints(this IEndpointRouteBuilder app)
     {
-        var clientGroup = app.MapGroup("/api/v1/roadmaps")
-            .WithTags("Client - Roadmaps");
-
-        clientGroup.MapGet("/", async (
-            ClaimsPrincipal user,
-            IRoadmapService roadmapService,
-            CancellationToken ct) =>
-            Results.Ok(await roadmapService.GetPublishedRoadmapsAsync(TryGetUserId(user), ct)))
-            .AllowAnonymous()
-            .Produces<IReadOnlyList<RoadmapDto>>(StatusCodes.Status200OK);
-
         var adminGroup = app.MapGroup("/api/v1/admin/roadmaps")
             .WithTags("Admin - Roadmaps")
             .RequireAuthorization(policy => policy.RequireRole("Admin"));
@@ -70,12 +59,6 @@ public static class RoadmapEndpoints
         .ProducesProblem(StatusCodes.Status404NotFound);
 
         return app;
-    }
-
-    private static Guid? TryGetUserId(ClaimsPrincipal principal)
-    {
-        var raw = principal.FindFirstValue(ClaimTypes.NameIdentifier);
-        return Guid.TryParse(raw, out var id) ? id : null;
     }
 
     private static Guid GetRequiredUserId(ClaimsPrincipal principal)

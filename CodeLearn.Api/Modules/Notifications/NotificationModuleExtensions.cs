@@ -1,4 +1,5 @@
-using CodeLearn.Api.Modules.Notifications.Endpoints;
+using CodeLearn.Api.Modules.Notifications.Endpoints.Admin;
+using CodeLearn.Api.Modules.Notifications.Endpoints.Client;
 using CodeLearn.Api.Modules.Notifications.Hubs;
 using CodeLearn.Api.Modules.Notifications.Services;
 using CodeLearn.Shared.Notifications;
@@ -16,7 +17,8 @@ public static class NotificationModuleExtensions
 
     public static IEndpointRouteBuilder MapNotificationModule(this IEndpointRouteBuilder app)
     {
-        app.MapNotificationEndpoints();
+        app.MapNotificationClientEndpoints();
+        app.MapAdminNotificationEndpoints();
         app.MapHub<NotificationHub>("/hubs/notifications");
         return app;
     }
