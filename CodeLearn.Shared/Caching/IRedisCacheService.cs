@@ -9,4 +9,5 @@ public interface IRedisCacheService
     Task<bool> DeleteAsync(string key);
     Task<bool> ExistsAsync(string key);
     Task<long> IncrementAsync(string key, TimeSpan? expiry = null);
+    Task<bool> TryAcquireLockAsync(string key, string value, TimeSpan expiry);
 }

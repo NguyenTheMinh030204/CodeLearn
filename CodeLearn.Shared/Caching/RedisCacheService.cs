@@ -52,4 +52,7 @@ public sealed class RedisCacheService(IConnectionMultiplexer connectionMultiplex
             [ttlMs]);
         return (long)result;
     }
+
+    public Task<bool> TryAcquireLockAsync(string key, string value, TimeSpan expiry)
+        => _db.StringSetAsync(key, value, expiry, When.NotExists);
 }
