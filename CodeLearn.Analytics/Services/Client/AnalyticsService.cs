@@ -1,6 +1,7 @@
 using System.Text.Json;
 using CodeLearn.Analytics.Data;
 using CodeLearn.Analytics.DTOs.Client;
+using CodeLearn.Analytics.Entities;
 using CodeLearn.Shared.Caching;
 using CodeLearn.Shared.Exceptions;
 using Microsoft.EntityFrameworkCore;
@@ -93,11 +94,22 @@ public sealed class AnalyticsService(
     {
         var snapshot = await db.GetLearnerProgressSnapshotAsync(userId, ct);
 
-        var badges = await db.Badges
-            .AsNoTracking()
-            .OrderBy(b => b.CriteriaType)
-            .ThenBy(b => b.CriteriaThreshold)
-            .ToListAsync(ct);
+        List<Badge>? badges = null;
+        var cachedBadgesJson = await cache.GetAsync(RedisCacheKeys.BadgesCatalog);
+        if (!string.IsNullOrEmpty(cachedBadgesJson))
+        {
+            badges = JsonSerializer.Deserialize<List<Badge>>(cachedBadgesJson);
+        }
+
+        if (badges is null)
+        {
+            badges = await db.Badges
+                .AsNoTracking()
+                .OrderBy(b => b.CriteriaType)
+                .ThenBy(b => b.CriteriaThreshold)
+                .ToListAsync(ct);
+            await cache.SetAsync(RedisCacheKeys.BadgesCatalog, JsonSerializer.Serialize(badges), TimeSpan.FromHours(2));
+        }
 
         var earnedMap = await db.UserBadges
             .AsNoTracking()

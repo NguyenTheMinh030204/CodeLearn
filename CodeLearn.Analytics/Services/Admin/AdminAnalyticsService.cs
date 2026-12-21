@@ -1,7 +1,9 @@
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using CodeLearn.Analytics.Data;
 using CodeLearn.Analytics.DTOs.Admin;
 using CodeLearn.Analytics.Entities;
+using CodeLearn.Shared.Caching;
 using CodeLearn.Shared.Exceptions;
 using CodeLearn.Shared.Storage;
 using Microsoft.EntityFrameworkCore;
@@ -11,9 +13,11 @@ namespace CodeLearn.Analytics.Services.Admin;
 
 public sealed class AdminAnalyticsService(
     IAnalyticsDbContext db,
-    IStorageService storage) : IAdminAnalyticsService
+    IStorageService storage,
+    IRedisCacheService cache) : IAdminAnalyticsService
 {
     private const long MaxBadgeIconSizeBytes = 2 * 1024 * 1024;
+    private static readonly TimeSpan AdminDashboardCacheTtl = TimeSpan.FromSeconds(30);
     private static readonly Regex BadgeCodeRegex = new("^[A-Z0-9_-]{1,50}$", RegexOptions.Compiled);
 
     private static readonly HashSet<string> AllowedCriteriaTypes = new(StringComparer.Ordinal)
@@ -24,8 +28,22 @@ public sealed class AdminAnalyticsService(
         "CoursesCompleted"
     };
 
-    public Task<AdminDashboardDto> GetDashboardAsync(CancellationToken ct = default)
-        => db.GetAdminDashboardAsync(ct);
+    public async Task<AdminDashboardDto> GetDashboardAsync(CancellationToken ct = default)
+    {
+        var cachedJson = await cache.GetAsync(RedisCacheKeys.AdminDashboard);
+        if (!string.IsNullOrEmpty(cachedJson))
+        {
+            var cached = JsonSerializer.Deserialize<AdminDashboardDto>(cachedJson);
+            if (cached is not null)
+            {
+                return cached;
+            }
+        }
+
+        var dashboard = await db.GetAdminDashboardAsync(ct);
+        await cache.SetAsync(RedisCacheKeys.AdminDashboard, JsonSerializer.Serialize(dashboard), AdminDashboardCacheTtl);
+        return dashboard;
+    }
 
     public async Task<IReadOnlyList<AdminBadgeDto>> GetBadgesAsync(CancellationToken ct = default)
     {
@@ -81,6 +99,8 @@ public sealed class AdminAnalyticsService(
             throw new ConflictException($"Mã huy hiệu \"{code}\" đã tồn tại.", "BADGE_CODE_EXISTS");
         }
 
+        await cache.DeleteAsync(RedisCacheKeys.BadgesCatalog);
+
         return new AdminBadgeDto(
             badge.Id,
             badge.Code,
@@ -122,6 +142,8 @@ public sealed class AdminAnalyticsService(
         {
             throw new ConflictException($"Mã huy hiệu \"{code}\" đã tồn tại.", "BADGE_CODE_EXISTS");
         }
+
+        await cache.DeleteAsync(RedisCacheKeys.BadgesCatalog);
 
         var earnedCount = await db.UserBadges.AsNoTracking().CountAsync(ub => ub.BadgeId == badgeId, ct);
 
@@ -167,6 +189,7 @@ public sealed class AdminAnalyticsService(
 
         badge.IconUrl = url;
         await db.SaveChangesAsync(ct);
+        await cache.DeleteAsync(RedisCacheKeys.BadgesCatalog);
 
         if (!string.IsNullOrWhiteSpace(oldIconUrl) && oldIconUrl != url)
         {
@@ -200,6 +223,7 @@ public sealed class AdminAnalyticsService(
 
         db.Badges.Remove(badge);
         await db.SaveChangesAsync(ct);
+        await cache.DeleteAsync(RedisCacheKeys.BadgesCatalog);
     }
 
     private static (string Code, string Name, string Description, string? IconUrl, string CriteriaType) ValidateBadgeRequest(UpsertBadgeRequest req)
