@@ -158,12 +158,9 @@ public sealed class AdminLearningService(
         AdminCourseFilterQuery query,
         CancellationToken ct = default)
     {
-        var coursesQuery = db.Courses.AsNoTracking();
-
-        if (!query.IncludeDeleted)
-        {
-            coursesQuery = coursesQuery.Where(c => c.DeletedAt == null);
-        }
+        var coursesQuery = query.IncludeDeleted
+            ? db.Courses.IgnoreQueryFilters().AsNoTracking()
+            : db.Courses.AsNoTracking();
 
         var parsedSearch = CourseSearchHelper.Parse(query.Search);
 
@@ -338,7 +335,10 @@ public sealed class AdminLearningService(
 
     public async Task<AdminCourseDto> RestoreCourseAsync(Guid courseId, CancellationToken ct = default)
     {
-        var course = await db.Courses.FirstOrDefaultAsync(c => c.Id == courseId, ct)
+        // Bỏ qua Global Query Filter vì khóa học cần khôi phục đang có DeletedAt != null.
+        var course = await db.Courses
+            .IgnoreQueryFilters()
+            .FirstOrDefaultAsync(c => c.Id == courseId, ct)
             ?? throw new NotFoundException("Không tìm thấy khóa học.", "COURSE_NOT_FOUND");
 
         if (course.DeletedAt is not null)

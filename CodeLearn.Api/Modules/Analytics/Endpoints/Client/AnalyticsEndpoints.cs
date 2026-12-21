@@ -76,7 +76,7 @@ public static class AnalyticsEndpoints
         var raw = user.FindFirstValue(ClaimTypes.NameIdentifier);
         if (!Guid.TryParse(raw, out var id))
         {
-            throw new UnauthorizedException("Token không chứa định danh người dùng hợp lệ.");
+            throw new UnauthorizedException("Token không chứa định danh người dùng hợp lệ.", "UNAUTHORIZED");
         }
         return id;
     }

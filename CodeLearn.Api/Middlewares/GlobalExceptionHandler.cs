@@ -58,6 +58,11 @@ public sealed class GlobalExceptionHandler(ILogger<GlobalExceptionHandler> logge
         problemDetails.Extensions["errorCode"] = errorCode;
         problemDetails.Extensions["traceId"] = httpContext.TraceIdentifier;
 
+        if (httpContext.Response.HasStarted)
+        {
+            return false;
+        }
+
         httpContext.Response.StatusCode = statusCode;
         await httpContext.Response.WriteAsJsonAsync(problemDetails, cancellationToken);
         return true;
