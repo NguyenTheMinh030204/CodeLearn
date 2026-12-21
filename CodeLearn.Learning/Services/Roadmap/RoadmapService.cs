@@ -1,16 +1,21 @@
 using System.Security.Cryptography;
+using System.Text.Json;
 using CodeLearn.Learning.Data;
 using CodeLearn.Learning.DTOs;
 using CodeLearn.Learning.Entities;
+using CodeLearn.Shared.Caching;
 using CodeLearn.Shared.Exceptions;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
 
 namespace CodeLearn.Learning.Services.Roadmap;
 
-public sealed class RoadmapService(ILearningDbContext db) : IRoadmapService
+public sealed class RoadmapService(
+    ILearningDbContext db,
+    IRedisCacheService cache) : IRoadmapService
 {
     private const int MinCoursesPerRoadmap = 3;
+    private static readonly TimeSpan PublishedRoadmapsCacheTtl = TimeSpan.FromSeconds(60);
 
     public Task<IReadOnlyList<RoadmapDto>> GetPublishedRoadmapsAsync(
         Guid? currentUserId,
@@ -59,6 +64,7 @@ public sealed class RoadmapService(ILearningDbContext db) : IRoadmapService
             await db.SaveChangesAsync(ct);
         }
 
+        await cache.DeleteAsync(RedisCacheKeys.PublishedRoadmaps);
         return await GetSingleRoadmapDtoAsync(roadmap.Id, ct);
     }
 
@@ -94,6 +100,7 @@ public sealed class RoadmapService(ILearningDbContext db) : IRoadmapService
         await db.RoadmapCourses.AddRangeAsync(newLinks, ct);
         await db.SaveChangesAsync(ct);
         await tx.CommitAsync(ct);
+        await cache.DeleteAsync(RedisCacheKeys.PublishedRoadmaps);
 
         return await GetSingleRoadmapDtoAsync(roadmapId, ct);
     }
@@ -108,6 +115,8 @@ public sealed class RoadmapService(ILearningDbContext db) : IRoadmapService
         {
             throw new NotFoundException("Không tìm thấy lộ trình học tập.", "ROADMAP_NOT_FOUND");
         }
+
+        await cache.DeleteAsync(RedisCacheKeys.PublishedRoadmaps);
     }
 
     private async Task<(string Title, string? Description, List<Guid> OrderedCourseIds)> ValidateRoadmapRequestAsync(
@@ -186,58 +195,98 @@ public sealed class RoadmapService(ILearningDbContext db) : IRoadmapService
         return all.First();
     }
 
+    private sealed record CachedRoadmapCourseRow(
+        Guid CourseId,
+        string CourseCode,
+        string CourseTitle,
+        string CourseSlug,
+        string? ThumbnailUrl,
+        string Level,
+        string CategoryName,
+        string CategoryCode,
+        int LessonCount,
+        int TotalDurationMinutes,
+        bool IsPublished,
+        int OrderIndex);
+
+    private sealed record CachedRoadmapRow(
+        Guid Id,
+        string Code,
+        string Title,
+        string? Description,
+        bool IsPublished,
+        DateTimeOffset CreatedAt,
+        DateTimeOffset UpdatedAt,
+        List<CachedRoadmapCourseRow> Courses);
+
     private async Task<IReadOnlyList<RoadmapDto>> LoadRoadmapsAsync(
         bool publishedOnly,
         Guid? currentUserId,
         CancellationToken ct,
         Guid? singleRoadmapId = null)
     {
-        var query = db.Roadmaps.AsNoTracking().AsQueryable();
+        List<CachedRoadmapRow>? rows = null;
+        var canUsePublishedCache = publishedOnly && !singleRoadmapId.HasValue;
 
-        if (singleRoadmapId.HasValue)
+        if (canUsePublishedCache)
         {
-            query = query.Where(r => r.Id == singleRoadmapId.Value);
-        }
-        else if (publishedOnly)
-        {
-            query = query.Where(r => r.IsPublished);
-        }
-
-        var rows = await query
-            .OrderByDescending(r => r.CreatedAt)
-            .Select(r => new
+            var cachedJson = await cache.GetAsync(RedisCacheKeys.PublishedRoadmaps);
+            if (!string.IsNullOrEmpty(cachedJson))
             {
-                r.Id,
-                r.Code,
-                r.Title,
-                r.Description,
-                r.IsPublished,
-                r.CreatedAt,
-                r.UpdatedAt,
-                Courses = r.Courses
-                    .Where(rc => rc.Course.DeletedAt == null && (!publishedOnly || rc.Course.IsPublished))
-                    .OrderBy(rc => rc.OrderIndex)
-                    .Select(rc => new
-                    {
-                        rc.CourseId,
-                        CourseCode = rc.Course.Code,
-                        CourseTitle = rc.Course.Title,
-                        CourseSlug = rc.Course.Slug,
-                        rc.Course.ThumbnailUrl,
-                        rc.Course.Level,
-                        CategoryName = rc.Course.Category.Name,
-                        CategoryCode = rc.Course.Category.Code,
-                        LessonCount = rc.Course.Chapters.SelectMany(ch => ch.Lessons).Count(l => l.IsPublished),
-                        TotalDurationMinutes = rc.Course.Chapters
-                            .SelectMany(ch => ch.Lessons)
-                            .Where(l => l.IsPublished)
-                            .Sum(l => l.DurationMinutes ?? 0),
-                        rc.Course.IsPublished,
-                        rc.OrderIndex
-                    })
-                    .ToList()
-            })
-            .ToListAsync(ct);
+                rows = JsonSerializer.Deserialize<List<CachedRoadmapRow>>(cachedJson);
+            }
+        }
+
+        if (rows is null)
+        {
+            var query = db.Roadmaps.AsNoTracking().AsQueryable();
+
+            if (singleRoadmapId.HasValue)
+            {
+                query = query.Where(r => r.Id == singleRoadmapId.Value);
+            }
+            else if (publishedOnly)
+            {
+                query = query.Where(r => r.IsPublished);
+            }
+
+            rows = await query
+                .OrderByDescending(r => r.CreatedAt)
+                .Select(r => new CachedRoadmapRow(
+                    r.Id,
+                    r.Code,
+                    r.Title,
+                    r.Description,
+                    r.IsPublished,
+                    r.CreatedAt,
+                    r.UpdatedAt,
+                    r.Courses
+                        .Where(rc => rc.Course.DeletedAt == null && (!publishedOnly || rc.Course.IsPublished))
+                        .OrderBy(rc => rc.OrderIndex)
+                        .Select(rc => new CachedRoadmapCourseRow(
+                            rc.CourseId,
+                            rc.Course.Code,
+                            rc.Course.Title,
+                            rc.Course.Slug,
+                            rc.Course.ThumbnailUrl,
+                            rc.Course.Level,
+                            rc.Course.Category.Name,
+                            rc.Course.Category.Code,
+                            rc.Course.Chapters.SelectMany(ch => ch.Lessons).Count(l => l.IsPublished),
+                            rc.Course.Chapters
+                                .SelectMany(ch => ch.Lessons)
+                                .Where(l => l.IsPublished)
+                                .Sum(l => l.DurationMinutes ?? 0),
+                            rc.Course.IsPublished,
+                            rc.OrderIndex))
+                        .ToList()))
+                .ToListAsync(ct);
+
+            if (canUsePublishedCache)
+            {
+                await cache.SetAsync(RedisCacheKeys.PublishedRoadmaps, JsonSerializer.Serialize(rows), PublishedRoadmapsCacheTtl);
+            }
+        }
 
         var enrolledSet = new HashSet<Guid>();
         var completedByCourse = new Dictionary<Guid, int>();

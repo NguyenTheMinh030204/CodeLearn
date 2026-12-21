@@ -4,6 +4,7 @@ using CodeLearn.Learning.Data;
 using CodeLearn.Learning.DTOs.Admin;
 using CodeLearn.Learning.DTOs.Client;
 using CodeLearn.Learning.Entities;
+using CodeLearn.Shared.Caching;
 using CodeLearn.Shared.Exceptions;
 using CodeLearn.Shared.Notifications;
 using CodeLearn.Shared.Storage;
@@ -18,7 +19,8 @@ public sealed class AdminLearningService(
     IConfiguration configuration,
     IStorageService storageService,
     ILessonEmbeddingClient embeddingClient,
-    INotificationDispatcher notificationDispatcher) : IAdminLearningService
+    INotificationDispatcher notificationDispatcher,
+    IRedisCacheService cache) : IAdminLearningService
 {
     private const int EmbeddingDimensions = 768;
     private const int MaxChunkChars = 1000;
@@ -78,6 +80,7 @@ public sealed class AdminLearningService(
 
         db.Categories.Add(category);
         await SaveWithUniqueConflictHandlingAsync($"Mã danh mục '{code}' đã tồn tại.", "DUPLICATE_CATEGORY_CODE", ct);
+        await cache.DeleteAsync(RedisCacheKeys.Categories);
 
         return new AdminCategoryDto(
             category.Id,
@@ -114,6 +117,7 @@ public sealed class AdminLearningService(
         category.DisplayOrder = displayOrder;
 
         await db.SaveChangesAsync(ct);
+        await cache.DeleteAsync(RedisCacheKeys.Categories);
 
         var courseCount = await db.Courses
             .AsNoTracking()
@@ -151,6 +155,7 @@ public sealed class AdminLearningService(
 
         db.Categories.Remove(category);
         await db.SaveChangesAsync(ct);
+        await cache.DeleteAsync(RedisCacheKeys.Categories);
     }
 
     // 2.9. Quản trị Khóa học
@@ -316,6 +321,7 @@ public sealed class AdminLearningService(
 
         course.IsPublished = isPublished;
         await db.SaveChangesAsync(ct);
+        await cache.DeleteAsync(RedisCacheKeys.PublishedRoadmaps);
 
         return await MapAdminCourseByIdAsync(courseId, ct);
     }
@@ -330,6 +336,7 @@ public sealed class AdminLearningService(
             course.DeletedAt = DateTimeOffset.UtcNow;
             course.IsPublished = false;
             await db.SaveChangesAsync(ct);
+            await cache.DeleteAsync(RedisCacheKeys.PublishedRoadmaps);
         }
     }
 
@@ -345,6 +352,7 @@ public sealed class AdminLearningService(
         {
             course.DeletedAt = null;
             await db.SaveChangesAsync(ct);
+            await cache.DeleteAsync(RedisCacheKeys.PublishedRoadmaps);
         }
 
         return await MapAdminCourseByIdAsync(courseId, ct);
@@ -1549,6 +1557,7 @@ public sealed class AdminLearningService(
 
         db.FaqItems.Add(entity);
         await db.SaveChangesAsync(ct);
+        await cache.DeleteAsync(RedisCacheKeys.Faqs);
 
         return new AdminFaqItemDto(
             entity.Id,
@@ -1575,6 +1584,7 @@ public sealed class AdminLearningService(
         entity.UpdatedAt = DateTimeOffset.UtcNow;
 
         await db.SaveChangesAsync(ct);
+        await cache.DeleteAsync(RedisCacheKeys.Faqs);
 
         return new AdminFaqItemDto(
             entity.Id,
@@ -1594,6 +1604,7 @@ public sealed class AdminLearningService(
 
         db.FaqItems.Remove(entity);
         await db.SaveChangesAsync(ct);
+        await cache.DeleteAsync(RedisCacheKeys.Faqs);
     }
 
     private static (string Question, string Answer, string Category) ValidateFaqRequest(UpsertFaqRequest request)

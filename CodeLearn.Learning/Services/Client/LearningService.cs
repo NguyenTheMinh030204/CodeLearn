@@ -24,11 +24,22 @@ public sealed partial class LearningService(
 {
     private const int MaxHeartbeatCreditSeconds = 20;
     private static readonly TimeSpan StudySessionTtl = TimeSpan.FromDays(7);
+    private static readonly TimeSpan StaticCatalogCacheTtl = TimeSpan.FromHours(2);
 
     private sealed record LessonStudySessionState(int AccumulatedSeconds, long LastHeartbeatUnixSeconds);
     public async Task<IReadOnlyList<CategoryDto>> GetCategoriesAsync(CancellationToken ct = default)
     {
-        return await db.Categories
+        var cachedJson = await cache.GetAsync(RedisCacheKeys.Categories);
+        if (!string.IsNullOrEmpty(cachedJson))
+        {
+            var cached = JsonSerializer.Deserialize<List<CategoryDto>>(cachedJson);
+            if (cached is not null)
+            {
+                return cached;
+            }
+        }
+
+        var items = await db.Categories
             .AsNoTracking()
             .OrderBy(c => c.DisplayOrder)
             .ThenBy(c => c.Name)
@@ -39,6 +50,9 @@ public sealed partial class LearningService(
                 c.Description,
                 c.DisplayOrder))
             .ToListAsync(ct);
+
+        await cache.SetAsync(RedisCacheKeys.Categories, JsonSerializer.Serialize(items), StaticCatalogCacheTtl);
+        return items;
     }
 
     public async Task<PaginatedResult<CourseListItemDto>> GetCoursesAsync(
@@ -520,7 +534,17 @@ public sealed partial class LearningService(
 
     public async Task<IReadOnlyList<FaqItemDto>> GetFaqsAsync(CancellationToken ct = default)
     {
-        return await db.FaqItems
+        var cachedJson = await cache.GetAsync(RedisCacheKeys.Faqs);
+        if (!string.IsNullOrEmpty(cachedJson))
+        {
+            var cached = JsonSerializer.Deserialize<List<FaqItemDto>>(cachedJson);
+            if (cached is not null)
+            {
+                return cached;
+            }
+        }
+
+        var items = await db.FaqItems
             .AsNoTracking()
             .Where(f => f.IsPublished)
             .OrderBy(f => f.DisplayOrder)
@@ -532,6 +556,9 @@ public sealed partial class LearningService(
                 f.Category,
                 f.DisplayOrder))
             .ToListAsync(ct);
+
+        await cache.SetAsync(RedisCacheKeys.Faqs, JsonSerializer.Serialize(items), StaticCatalogCacheTtl);
+        return items;
     }
 
     public async Task<EnrollmentDto> EnrollCourseAsync(Guid userId, Guid courseId, CancellationToken ct = default)
