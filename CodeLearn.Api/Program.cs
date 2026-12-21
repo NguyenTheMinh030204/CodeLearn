@@ -9,6 +9,7 @@ using CodeLearn.Api.Modules.Audit.Endpoints;
 using CodeLearn.Api.Modules.Audit.Interceptors;
 using CodeLearn.Api.Modules.Audit.Services;
 using CodeLearn.Api.Modules.Analytics;
+using CodeLearn.Api.Modules.Bookmarks;
 using CodeLearn.Api.Modules.Identity;
 using CodeLearn.Api.Modules.Judge;
 using CodeLearn.Api.Modules.Learning;
@@ -235,6 +236,7 @@ builder.Services.AddLearningModule();
 builder.Services.AddJudgeModule(builder.Configuration);
 builder.Services.AddAnalyticsModule();
 builder.Services.AddNotificationModule();
+builder.Services.AddBookmarkModule();
 builder.Services.AddSignalR();
 builder.Services.AddScoped<IAuditLogService, AuditLogService>();
 builder.Services.AddSingleton<AuditLogBackgroundService>();
@@ -311,6 +313,7 @@ app.MapJudgeEndpoints();
 app.MapAnalyticsEndpoints();
 app.MapAdminAuditLogEndpoints();
 app.MapNotificationModule();
+app.MapBookmarkModule();
 
 app.Run();
 

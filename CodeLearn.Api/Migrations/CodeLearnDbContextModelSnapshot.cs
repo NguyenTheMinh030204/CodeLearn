@@ -392,6 +392,45 @@ namespace CodeLearn.Api.Migrations
                     b.ToTable("user_badges", (string)null);
                 });
 
+            modelBuilder.Entity("CodeLearn.Api.Modules.Bookmarks.Entities.UserBookmark", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("id")
+                        .HasDefaultValueSql("gen_random_uuid()");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at")
+                        .HasDefaultValueSql("NOW()");
+
+                    b.Property<Guid>("TargetId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("target_id");
+
+                    b.Property<string>("TargetType")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)")
+                        .HasColumnName("target_type");
+
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("user_id");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("UserId", "TargetType", "TargetId")
+                        .IsUnique();
+
+                    b.ToTable("user_bookmarks", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_user_bookmarks_target_type", "target_type IN ('Course', 'Lesson', 'Problem')");
+                        });
+                });
+
             modelBuilder.Entity("CodeLearn.Api.Modules.Notifications.Entities.Notification", b =>
                 {
                     b.Property<Guid>("Id")
@@ -1857,6 +1896,15 @@ namespace CodeLearn.Api.Migrations
                         .IsRequired();
 
                     b.Navigation("Badge");
+                });
+
+            modelBuilder.Entity("CodeLearn.Api.Modules.Bookmarks.Entities.UserBookmark", b =>
+                {
+                    b.HasOne("CodeLearn.Identity.Entities.User", null)
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
                 });
 
             modelBuilder.Entity("CodeLearn.Api.Modules.Notifications.Entities.Notification", b =>

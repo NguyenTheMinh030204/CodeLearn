@@ -1,6 +1,7 @@
 using CodeLearn.AI.Entities;
 using CodeLearn.Analytics.Data;
 using CodeLearn.Analytics.Entities;
+using CodeLearn.Api.Modules.Bookmarks.Entities;
 using CodeLearn.Api.Modules.Notifications.Entities;
 using CodeLearn.Identity.Data;
 using CodeLearn.Identity.Entities;
@@ -60,6 +61,9 @@ public sealed partial class CodeLearnDbContext(DbContextOptions<CodeLearnDbConte
 
     // Module Notifications
     public DbSet<Notification> Notifications => Set<Notification>();
+
+    // Module Bookmarks
+    public DbSet<UserBookmark> UserBookmarks => Set<UserBookmark>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -241,6 +245,12 @@ public sealed partial class CodeLearnDbContext(DbContextOptions<CodeLearnDbConte
             .OnDelete(DeleteBehavior.Cascade);
 
         modelBuilder.Entity<Notification>()
+            .HasOne<User>()
+            .WithMany()
+            .HasForeignKey(x => x.UserId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        modelBuilder.Entity<UserBookmark>()
             .HasOne<User>()
             .WithMany()
             .HasForeignKey(x => x.UserId)
