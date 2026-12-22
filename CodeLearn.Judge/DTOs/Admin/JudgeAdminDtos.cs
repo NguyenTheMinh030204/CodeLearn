@@ -45,7 +45,8 @@ public sealed record AdminProblemDto(
     IReadOnlyList<Guid> LanguageIds,
     int LanguageCount,
     int TestCaseCount,
-    int SubmissionCount);
+    int SubmissionCount,
+    string Scope = "Practice");
 
 public sealed record UpsertProblemRequest(
     Guid CategoryId,
@@ -62,7 +63,13 @@ public sealed record UpsertProblemRequest(
     int? AttemptDurationMinutes,
     bool IsPublished,
     IReadOnlyList<Guid>? LanguageIds,
-    Dictionary<Guid, string?>? StarterCodes = null);
+    Dictionary<Guid, string?>? StarterCodes = null,
+    string? Scope = null);
+
+public sealed record CloneProblemRequest(
+    string TargetScope,
+    Guid? LessonId = null,
+    string? Title = null);
 
 public sealed record UpdateProblemPublishRequest(bool IsPublished);
 

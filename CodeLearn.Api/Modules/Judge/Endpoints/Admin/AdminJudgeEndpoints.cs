@@ -21,9 +21,10 @@ public static class AdminJudgeEndpoints
             string? search,
             Guid? categoryId,
             string? difficulty,
+            string? scope,
             IAdminJudgeService service,
             CancellationToken ct) =>
-            Results.Ok(await service.GetProblemsAsync(search, categoryId, difficulty, ct)))
+            Results.Ok(await service.GetProblemsAsync(search, categoryId, difficulty, scope, ct)))
             .Produces<IReadOnlyList<AdminProblemDto>>(StatusCodes.Status200OK);
 
         problems.MapPost("/", async (
@@ -59,6 +60,20 @@ public static class AdminJudgeEndpoints
             Results.Ok(await service.UpdateProblemPublishAsync(problemId, req.IsPublished, ct)))
             .Produces<AdminProblemDto>(StatusCodes.Status200OK)
             .ProducesProblem(StatusCodes.Status404NotFound);
+
+        problems.MapPost("/{problemId:guid}/clone", async (
+            Guid problemId,
+            CloneProblemRequest req,
+            ClaimsPrincipal user,
+            IAdminJudgeService service,
+            CancellationToken ct) =>
+        {
+            var cloned = await service.CloneProblemAsync(GetRequiredUserId(user), problemId, req, ct);
+            return Results.Created($"/api/v1/admin/problems/{cloned.Id}", cloned);
+        })
+        .Produces<AdminProblemDto>(StatusCodes.Status201Created)
+        .ProducesProblem(StatusCodes.Status400BadRequest)
+        .ProducesProblem(StatusCodes.Status404NotFound);
 
         problems.MapDelete("/{problemId:guid}", async (
             Guid problemId,

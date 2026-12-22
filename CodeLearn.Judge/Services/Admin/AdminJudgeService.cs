@@ -17,6 +17,7 @@ public sealed class AdminJudgeService(IJudgeDbContext db, IJudge0Client judge0Cl
         string? search = null,
         Guid? categoryId = null,
         string? difficulty = null,
+        string? scope = null,
         CancellationToken ct = default)
     {
         var query = db.Problems.AsNoTracking();
@@ -36,6 +37,12 @@ public sealed class AdminJudgeService(IJudgeDbContext db, IJudge0Client judge0Cl
         {
             var diff = difficulty.Trim();
             query = query.Where(p => p.Difficulty == diff);
+        }
+
+        if (!string.IsNullOrWhiteSpace(scope))
+        {
+            var normalizedScope = NormalizeProblemScope(scope);
+            query = query.Where(p => p.Scope == normalizedScope);
         }
 
         var problems = await query.OrderByDescending(p => p.CreatedAt).Take(500).ToListAsync(ct);
@@ -93,7 +100,8 @@ public sealed class AdminJudgeService(IJudgeDbContext db, IJudge0Client judge0Cl
                 langIds,
                 langIds.Count,
                 tcCounts.GetValueOrDefault(p.Id, 0),
-                subCounts.GetValueOrDefault(p.Id, 0));
+                subCounts.GetValueOrDefault(p.Id, 0),
+                p.Scope);
         }).ToList();
     }
 
@@ -153,10 +161,13 @@ public sealed class AdminJudgeService(IJudgeDbContext db, IJudge0Client judge0Cl
 
         var languageIds = await ResolveProblemLanguageIdsAsync(req.CategoryId, req.LanguageIds, ct);
 
+        var resolvedScope = ResolveCreateProblemScope(req.Scope, req.LessonId);
+
         var problem = new Problem
         {
             CategoryId = req.CategoryId,
-            LessonId = req.LessonId,
+            Scope = resolvedScope,
+            LessonId = resolvedScope == "Lesson" ? req.LessonId : null,
             Code = code,
             Title = title,
             Slug = slug,
@@ -308,7 +319,24 @@ public sealed class AdminJudgeService(IJudgeDbContext db, IJudge0Client judge0Cl
         }
 
         problem.CategoryId = req.CategoryId;
-        problem.LessonId = req.LessonId;
+        var nextScope = ResolveUpdateProblemScope(problem, req.Scope, req.LessonId);
+        if (!string.Equals(nextScope, problem.Scope, StringComparison.Ordinal))
+        {
+            if (hasSubmissions)
+            {
+                throw new ConflictException(
+                    "Bài tập đã có lượt nộp bài, không thể thay đổi phạm vi sử dụng.",
+                    "PROBLEM_HAS_SUBMISSIONS");
+            }
+            if (await db.ContestProblems.AnyAsync(cp => cp.ProblemId == problemId, ct))
+            {
+                throw new ConflictException(
+                    "Bài tập đang nằm trong kỳ thi, không thể đổi sang phạm vi khác.",
+                    "PROBLEM_IN_CONTEST");
+            }
+        }
+        problem.Scope = nextScope;
+        problem.LessonId = nextScope == "Lesson" ? req.LessonId : null;
         problem.Title = title;
         problem.DescriptionMarkdown = req.DescriptionMarkdown ?? string.Empty;
         problem.Difficulty = difficulty;
@@ -381,6 +409,161 @@ public sealed class AdminJudgeService(IJudgeDbContext db, IJudge0Client judge0Cl
 
         db.Problems.Remove(problem);
         await db.SaveChangesAsync(ct);
+    }
+
+    public async Task<AdminProblemDto> CloneProblemAsync(
+        Guid adminUserId,
+        Guid sourceProblemId,
+        CloneProblemRequest req,
+        CancellationToken ct = default)
+    {
+        var targetScope = NormalizeProblemScope(req.TargetScope);
+        if (req.LessonId.HasValue && targetScope != "Lesson")
+        {
+            throw new AppException("Chỉ bài tập phạm vi Lesson mới được gắn trực tiếp vào bài học.", 400, "VALIDATION_ERROR");
+        }
+        if (req.LessonId.HasValue && !await db.LessonExistsAsync(req.LessonId.Value, ct))
+        {
+            throw new NotFoundException("Không tìm thấy bài học liên quan.", "LESSON_NOT_FOUND");
+        }
+
+        var source = await db.Problems
+            .AsNoTracking()
+            .Include(p => p.ProblemLanguages)
+            .Include(p => p.TestCases)
+            .FirstOrDefaultAsync(p => p.Id == sourceProblemId, ct)
+            ?? throw new NotFoundException("Không tìm thấy bài tập nguồn để nhân bản.", "PROBLEM_NOT_FOUND");
+
+        var title = string.IsNullOrWhiteSpace(req.Title) ? source.Title : req.Title.Trim();
+        if (title.Length > 255)
+        {
+            throw new AppException("Tiêu đề bài tập tối đa 255 ký tự.", 400, "VALIDATION_ERROR");
+        }
+
+        var code = await GenerateClonedProblemCodeAsync(source.Code, ct);
+        var slug = JudgeInputValidator.GenerateSlug($"{code}-{title}");
+        if (string.IsNullOrWhiteSpace(slug))
+        {
+            slug = code.ToLowerInvariant();
+        }
+        if (await db.Problems.AnyAsync(p => p.Slug == slug, ct))
+        {
+            slug = $"{slug}-{Guid.NewGuid().ToString("N")[..6]}";
+        }
+
+        var cloned = new Problem
+        {
+            CategoryId = source.CategoryId,
+            Scope = targetScope,
+            LessonId = targetScope == "Lesson" ? req.LessonId : null,
+            Code = code,
+            Title = title,
+            Slug = slug,
+            DescriptionMarkdown = source.DescriptionMarkdown,
+            Difficulty = source.Difficulty,
+            TimeLimitMs = source.TimeLimitMs,
+            MemoryLimitKb = source.MemoryLimitKb,
+            ProblemType = source.ProblemType,
+            SqlInitScript = source.SqlInitScript,
+            AttemptDurationMinutes = targetScope == "Practice" ? source.AttemptDurationMinutes : null,
+            IsPublished = source.IsPublished,
+            CreatedBy = adminUserId
+        };
+
+        db.Problems.Add(cloned);
+        await using var tx = db.Database is not null && db.Database.CurrentTransaction is null
+            ? await db.Database.BeginTransactionAsync(ct)
+            : null;
+
+        await db.SaveChangesAsync(ct);
+
+        foreach (var pl in source.ProblemLanguages)
+        {
+            db.ProblemLanguages.Add(new ProblemLanguage
+            {
+                ProblemId = cloned.Id,
+                LanguageId = pl.LanguageId,
+                StarterCode = pl.StarterCode
+            });
+        }
+
+        foreach (var tc in source.TestCases.OrderBy(t => t.OrderIndex))
+        {
+            db.TestCases.Add(new TestCase
+            {
+                ProblemId = cloned.Id,
+                Input = tc.Input,
+                ExpectedOutput = tc.ExpectedOutput,
+                IsSample = tc.IsSample,
+                Explanation = tc.Explanation,
+                OrderIndex = tc.OrderIndex
+            });
+        }
+
+        await db.SaveChangesAsync(ct);
+        if (tx is not null)
+        {
+            await tx.CommitAsync(ct);
+        }
+
+        return await BuildAdminProblemDtoAsync(cloned.Id, ct);
+    }
+
+    private static string NormalizeProblemScope(string rawScope)
+    {
+        return rawScope.Trim().ToLowerInvariant() switch
+        {
+            "practice" => "Practice",
+            "lesson" => "Lesson",
+            "contest" => "Contest",
+            _ => throw new AppException("Phạm vi bài tập phải là Practice, Lesson hoặc Contest.", 400, "VALIDATION_ERROR")
+        };
+    }
+
+    private static string ResolveCreateProblemScope(string? rawScope, Guid? lessonId)
+    {
+        if (string.IsNullOrWhiteSpace(rawScope))
+        {
+            return lessonId.HasValue ? "Lesson" : "Practice";
+        }
+
+        var normalized = NormalizeProblemScope(rawScope);
+        if (lessonId.HasValue && normalized != "Lesson")
+        {
+            throw new AppException("Bài tập gắn với bài học phải có phạm vi Lesson.", 400, "VALIDATION_ERROR");
+        }
+        return normalized;
+    }
+
+    private static string ResolveUpdateProblemScope(Problem existing, string? rawScope, Guid? lessonId)
+    {
+        if (string.IsNullOrWhiteSpace(rawScope))
+        {
+            if (lessonId.HasValue) return "Lesson";
+            return existing.Scope == "Contest" ? "Contest" : "Practice";
+        }
+
+        var normalized = NormalizeProblemScope(rawScope);
+        if (lessonId.HasValue && normalized != "Lesson")
+        {
+            throw new AppException("Bài tập gắn với bài học phải có phạm vi Lesson.", 400, "VALIDATION_ERROR");
+        }
+        return normalized;
+    }
+
+    private async Task<string> GenerateClonedProblemCodeAsync(string sourceCode, CancellationToken ct)
+    {
+        var baseCode = sourceCode.Length > 20 ? sourceCode[..20] : sourceCode;
+        for (var i = 0; i < 5; i++)
+        {
+            var suffix = Guid.NewGuid().ToString("N")[..5].ToUpperInvariant();
+            var candidate = $"{baseCode}-C{suffix}";
+            if (!await db.Problems.AnyAsync(p => p.Code == candidate, ct))
+            {
+                return candidate;
+            }
+        }
+        return $"CL-{Guid.NewGuid().ToString("N")[..8].ToUpperInvariant()}";
     }
 
     public async Task<IReadOnlyList<ProgrammingLanguageDto>> GetLanguagesAsync(CancellationToken ct = default)
@@ -1031,6 +1214,7 @@ public sealed class AdminJudgeService(IJudgeDbContext db, IJudge0Client judge0Cl
             langIds,
             langIds.Count,
             tcCount,
-            subCount);
+            subCount,
+            problem.Scope);
     }
 }

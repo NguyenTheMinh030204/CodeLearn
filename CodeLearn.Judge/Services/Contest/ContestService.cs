@@ -688,13 +688,23 @@ public sealed class ContestService(
         }
 
         var ids = ordered.Select(x => x.ProblemId).ToList();
-        var existingCount = await db.Problems
+        var contestProblems = await db.Problems
             .AsNoTracking()
-            .CountAsync(p => ids.Contains(p.Id), ct);
+            .Where(p => ids.Contains(p.Id))
+            .Select(p => new { p.Id, p.Scope })
+            .ToListAsync(ct);
 
-        if (existingCount != ids.Count)
+        if (contestProblems.Count != ids.Count)
         {
             throw new NotFoundException("Một hoặc nhiều bài tập được chọn không tồn tại.", "PROBLEM_NOT_FOUND");
+        }
+
+        if (contestProblems.Any(p => !string.Equals(p.Scope, "Contest", StringComparison.OrdinalIgnoreCase)))
+        {
+            throw new AppException(
+                "Chỉ được gắn bài tập thuộc phạm vi Kỳ thi (Contest) vào đề thi. Vui lòng tạo mới hoặc nhân bản từ kho Luyện tập.",
+                400,
+                "INVALID_CONTEST_PROBLEM_SCOPE");
         }
 
         return (title, description, penaltyMinutes, ordered);

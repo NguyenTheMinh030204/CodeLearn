@@ -28,6 +28,14 @@ public interface IJudgeDbContext
     Task<IReadOnlyDictionary<Guid, JudgeUserSummary>> GetUserSummariesAsync(IReadOnlyCollection<Guid> userIds, CancellationToken ct = default);
     Task<IReadOnlyList<UnlockedBadgeDto>> EvaluateAndUnlockBadgesAsync(Guid userId, CancellationToken ct = default);
     Task MarkPracticeLessonsCompletedAsync(Guid userId, Guid problemId, DateTimeOffset completedAt, CancellationToken ct = default);
+    Task<ProblemAccessStatus> EvaluateProblemAccessAsync(Guid? userId, Guid problemId, CancellationToken ct = default);
 
     Task<int> SaveChangesAsync(CancellationToken cancellationToken = default);
 }
+
+public sealed record ProblemAccessStatus(
+    bool CanAccess,
+    bool IsHiddenOrNotFound,
+    string? ErrorCode,
+    string? LockReason,
+    string? RedirectUrl);

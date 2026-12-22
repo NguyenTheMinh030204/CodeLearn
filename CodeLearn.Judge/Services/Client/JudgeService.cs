@@ -63,7 +63,7 @@ public sealed class JudgeService(
 
         var problemsQuery = db.Problems
             .AsNoTracking()
-            .Where(p => p.IsPublished && p.LessonId == null);
+            .Where(p => p.IsPublished && p.Scope == "Practice");
 
         if (!string.IsNullOrWhiteSpace(query.Search))
         {
@@ -160,7 +160,8 @@ public sealed class JudgeService(
             solvedProblemIds.Contains(p.Id),
             attemptCounts.GetValueOrDefault(p.Id, 0),
             langCounts.GetValueOrDefault(p.Id, 0),
-            startedAttemptProblemIds.Contains(p.Id))).ToList();
+            startedAttemptProblemIds.Contains(p.Id),
+            p.Scope)).ToList();
 
         return PaginatedResult<ProblemListItemDto>.Create(items, total, page, pageSize);
     }
@@ -189,10 +190,12 @@ public sealed class JudgeService(
                 .FirstOrDefaultAsync(p => (p.Slug == lowered || p.Code.ToLower() == lowered) && p.IsPublished, ct);
         }
 
-        if (problem is null || await IsLockedByUpcomingContestAsync(problem.Id, DateTimeOffset.UtcNow, ct))
+        if (problem is null)
         {
             throw new NotFoundException("Không tìm thấy bài tập lập trình.", "PROBLEM_NOT_FOUND");
         }
+
+        await EnsureProblemAccessAsync(currentUserId, problem.Id, ct);
 
         var categoryName = await db.GetCategoryNameAsync(problem.CategoryId, ct) ?? "Khác";
 
@@ -234,7 +237,7 @@ public sealed class JudgeService(
         DateTimeOffset? attemptDeadlineAt = null;
         var isOvertime = false;
 
-        if (currentUserId.HasValue && problem.LessonId is null && problem.AttemptDurationMinutes is > 0 && !isSolved)
+        if (currentUserId.HasValue && problem.Scope == "Practice" && problem.AttemptDurationMinutes is > 0 && !isSolved)
         {
             var attempt = await db.ProblemAttempts
                 .AsNoTracking()
@@ -265,7 +268,8 @@ public sealed class JudgeService(
                 problem.IsPublished,
                 problem.CreatedBy,
                 problem.CreatedAt,
-                problem.UpdatedAt),
+                problem.UpdatedAt,
+                problem.Scope),
             categoryName,
             allowedLanguages,
             sampleTestCases,
@@ -285,7 +289,7 @@ public sealed class JudgeService(
             .FirstOrDefaultAsync(p => p.Id == problemId && p.IsPublished, ct)
             ?? throw new NotFoundException("Không tìm thấy bài tập lập trình.", "PROBLEM_NOT_FOUND");
 
-        if (problem.LessonId is not null || problem.AttemptDurationMinutes is not > 0)
+        if (problem.Scope != "Practice" || problem.AttemptDurationMinutes is not > 0)
         {
             throw new AppException("Bài tập này không áp dụng giới hạn thời gian.", 400, "ATTEMPT_TIMER_NOT_ENABLED");
         }
@@ -357,7 +361,7 @@ public sealed class JudgeService(
             throw new AppException("Dữ liệu đầu vào tùy chỉnh vượt quá giới hạn tối đa 64 KB.", 400, "PAYLOAD_TOO_LARGE");
         }
 
-        var (problem, language) = await ValidateProblemAndLanguageAsync(request.ProblemId, request.LanguageId, ct);
+        var (problem, language) = await ValidateProblemAndLanguageAsync(userId, request.ProblemId, request.LanguageId, ct);
         await EnsureAttemptStartedIfRequiredAsync(userId, problem, ct);
 
         // Chạy thử với custom input chỉ thực thi một lần và không lưu vào CSDL (BR-07).
@@ -483,7 +487,7 @@ public sealed class JudgeService(
             throw new AppException("Mã nguồn vượt quá giới hạn tối đa 64 KB.", 400, "PAYLOAD_TOO_LARGE");
         }
 
-        var (problem, language) = await ValidateProblemAndLanguageAsync(request.ProblemId, request.LanguageId, ct);
+        var (problem, language) = await ValidateProblemAndLanguageAsync(userId, request.ProblemId, request.LanguageId, ct);
 
         // Chặn bấm đúp nút nộp bài liên tiếp trong 2 giây trước khi tạo bản ghi mới.
         var acquired = await cache.TryAcquireLockAsync(
@@ -704,6 +708,7 @@ public sealed class JudgeService(
     }
 
     private async Task<(Problem Problem, ProgrammingLanguage Language)> ValidateProblemAndLanguageAsync(
+        Guid userId,
         Guid problemId,
         Guid languageId,
         CancellationToken ct)
@@ -713,10 +718,7 @@ public sealed class JudgeService(
             .FirstOrDefaultAsync(p => p.Id == problemId && p.IsPublished, ct)
             ?? throw new NotFoundException("Không tìm thấy bài tập lập trình.", "PROBLEM_NOT_FOUND");
 
-        if (await IsLockedByUpcomingContestAsync(problem.Id, DateTimeOffset.UtcNow, ct))
-        {
-            throw new NotFoundException("Không tìm thấy bài tập lập trình.", "PROBLEM_NOT_FOUND");
-        }
+        await EnsureProblemAccessAsync(userId, problem.Id, ct);
 
         if (string.Equals(problem.ProblemType, "FrontendUI", StringComparison.OrdinalIgnoreCase))
         {
@@ -744,7 +746,7 @@ public sealed class JudgeService(
 
     private async Task EnsureAttemptStartedIfRequiredAsync(Guid userId, Problem problem, CancellationToken ct)
     {
-        if (problem.LessonId is not null || problem.AttemptDurationMinutes is not > 0)
+        if (problem.Scope != "Practice" || problem.AttemptDurationMinutes is not > 0)
         {
             return;
         }
@@ -769,7 +771,7 @@ public sealed class JudgeService(
 
     private async Task<bool> CheckAttemptAndOvertimeAsync(Guid userId, Problem problem, CancellationToken ct)
     {
-        if (problem.LessonId is not null || problem.AttemptDurationMinutes is not > 0)
+        if (problem.Scope != "Practice" || problem.AttemptDurationMinutes is not > 0)
         {
             return false;
         }
@@ -791,19 +793,25 @@ public sealed class JudgeService(
         return DateTimeOffset.UtcNow > attempt.DeadlineAt;
     }
 
-    private async Task<bool> IsLockedByUpcomingContestAsync(
+    private async Task EnsureProblemAccessAsync(
+        Guid? userId,
         Guid problemId,
-        DateTimeOffset now,
         CancellationToken ct)
     {
-        var linkedContests = await db.ContestProblems
-            .AsNoTracking()
-            .Where(cp => cp.ProblemId == problemId && cp.Contest.IsPublished)
-            .Select(cp => cp.Contest.StartAt)
-            .ToListAsync(ct);
+        var access = await db.EvaluateProblemAccessAsync(userId, problemId, ct);
+        if (access.CanAccess)
+        {
+            return;
+        }
 
-        // Ẩn bài tập chỉ thuộc các kỳ thi sắp diễn ra cho đến giờ bắt đầu.
-        return linkedContests.Count > 0 && linkedContests.All(startAt => startAt > now);
+        if (access.IsHiddenOrNotFound || access.ErrorCode == "CONTEST_NOT_STARTED")
+        {
+            throw new NotFoundException("Không tìm thấy bài tập lập trình.", "PROBLEM_NOT_FOUND");
+        }
+
+        throw new ForbiddenException(
+            access.LockReason ?? "Bạn chưa có quyền truy cập bài tập này.",
+            access.ErrorCode ?? "FORBIDDEN");
     }
 
     internal static string GenerateSubmissionCode(DateTimeOffset now)

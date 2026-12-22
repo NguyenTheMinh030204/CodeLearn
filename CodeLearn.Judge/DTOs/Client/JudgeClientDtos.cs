@@ -39,7 +39,8 @@ public sealed record ProblemListItemDto(
     bool IsSolved,
     int AttemptCount,
     int AllowedLanguageCount,
-    bool HasStartedAttempt = false);
+    bool HasStartedAttempt = false,
+    string Scope = "Practice");
 
 public sealed record ProblemDto(
     Guid Id,
@@ -58,7 +59,8 @@ public sealed record ProblemDto(
     bool IsPublished,
     Guid? CreatedBy,
     DateTimeOffset CreatedAt,
-    DateTimeOffset UpdatedAt);
+    DateTimeOffset UpdatedAt,
+    string Scope = "Practice");
 
 public sealed record AllowedLanguageDto(
     Guid Id,

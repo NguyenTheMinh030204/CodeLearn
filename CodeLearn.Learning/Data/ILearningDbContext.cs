@@ -24,6 +24,8 @@ public interface ILearningDbContext
     Task<IReadOnlyList<RelatedProblemDto>> GetPublishedRelatedProblemsAsync(Guid lessonId, CancellationToken ct = default);
     Task<bool> HasRelatedProblemsAsync(Guid lessonId, CancellationToken ct = default);
     Task<bool> ProblemExistsAsync(Guid problemId, CancellationToken ct = default);
+    Task<bool> IsProblemValidForLessonAsync(Guid problemId, CancellationToken ct = default);
+    Task AttachProblemToLessonAsync(Guid problemId, Guid lessonId, CancellationToken ct = default);
     Task<bool> CategoryHasProblemsAsync(Guid categoryId, CancellationToken ct = default);
     Task<IReadOnlyDictionary<Guid, EnrolledLearnerSummary>> GetEnrolledLearnerSummariesAsync(
         IReadOnlyCollection<Guid> userIds,

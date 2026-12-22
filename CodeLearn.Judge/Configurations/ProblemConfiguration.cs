@@ -14,6 +14,9 @@ public sealed class ProblemConfiguration : IEntityTypeConfiguration<Problem>
             t.HasCheckConstraint("ck_problems_time_limit", "time_limit_ms > 0");
             t.HasCheckConstraint("ck_problems_memory_limit", "memory_limit_kb > 0");
             t.HasCheckConstraint(
+                "ck_problems_scope",
+                "scope IN ('Practice', 'Lesson', 'Contest')");
+            t.HasCheckConstraint(
                 "ck_problems_type",
                 "problem_type IN ('Algorithm', 'DatabaseSQL', 'ShellScript', 'FrontendLogic', 'FrontendUI', 'OOP', 'DebugFix', 'ApiBackend')");
             t.HasCheckConstraint("ck_problems_attempt_duration", "attempt_duration_minutes IS NULL OR attempt_duration_minutes > 0");
@@ -23,6 +26,7 @@ public sealed class ProblemConfiguration : IEntityTypeConfiguration<Problem>
         builder.Property(x => x.Id).HasColumnName("id").HasDefaultValueSql("gen_random_uuid()");
 
         builder.Property(x => x.CategoryId).HasColumnName("category_id").IsRequired();
+        builder.Property(x => x.Scope).HasColumnName("scope").HasMaxLength(20).HasDefaultValue("Practice").IsRequired();
         builder.Property(x => x.LessonId).HasColumnName("lesson_id");
 
         builder.Property(x => x.Code).HasColumnName("code").HasMaxLength(30).IsRequired();
@@ -46,5 +50,6 @@ public sealed class ProblemConfiguration : IEntityTypeConfiguration<Problem>
         builder.Property<uint>("xmin").IsRowVersion();
 
         builder.HasIndex(x => new { x.IsPublished, x.LessonId });
+        builder.HasIndex(x => new { x.IsPublished, x.Scope });
     }
 }

@@ -307,9 +307,28 @@ public sealed class JudgeQueueService(
 
             if (!alreadySolved)
             {
-                var candidatePoints = submission.Problem.LessonId is null && !submission.IsOvertime
+                var candidatePoints = submission.Problem.Scope == "Practice" && !submission.IsOvertime
                     ? GetDifficultyPoints(submission.Problem.Difficulty)
                     : 0;
+
+                int? solveDurationSeconds = null;
+                if (submission.Problem.Scope == "Practice" &&
+                    !submission.IsOvertime &&
+                    submission.Problem.AttemptDurationMinutes is > 0)
+                {
+                    var attempt = await db.ProblemAttempts
+                        .AsNoTracking()
+                        .FirstOrDefaultAsync(
+                            a => a.UserId == submission.UserId && a.ProblemId == submission.ProblemId,
+                            ct);
+                    if (attempt is not null)
+                    {
+                        // Tính theo thời điểm nộp bài để không cộng oan độ trễ hàng đợi Judge0.
+                        solveDurationSeconds = (int)Math.Max(
+                            1,
+                            (submission.SubmittedAt - attempt.StartedAt).TotalSeconds);
+                    }
+                }
 
                 db.UserSolvedProblems.Add(new UserSolvedProblem
                 {
@@ -318,6 +337,7 @@ public sealed class JudgeQueueService(
                     FirstAcceptedSubmissionId = submission.Id,
                     IsOvertime = submission.IsOvertime,
                     PointsAwarded = candidatePoints,
+                    SolveDurationSeconds = solveDurationSeconds,
                     SolvedAt = judgedAt
                 });
 

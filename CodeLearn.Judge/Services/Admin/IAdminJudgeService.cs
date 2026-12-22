@@ -11,9 +11,11 @@ public interface IAdminJudgeService
         string? search = null,
         Guid? categoryId = null,
         string? difficulty = null,
+        string? scope = null,
         CancellationToken ct = default);
     Task<AdminProblemDto> CreateProblemAsync(Guid adminUserId, UpsertProblemRequest req, CancellationToken ct = default);
     Task<AdminProblemDto> UpdateProblemAsync(Guid problemId, UpsertProblemRequest req, CancellationToken ct = default);
+    Task<AdminProblemDto> CloneProblemAsync(Guid adminUserId, Guid sourceProblemId, CloneProblemRequest req, CancellationToken ct = default);
     Task<AdminProblemDto> UpdateProblemPublishAsync(Guid problemId, bool isPublished, CancellationToken ct = default);
     Task DeleteProblemAsync(Guid problemId, CancellationToken ct = default);
 

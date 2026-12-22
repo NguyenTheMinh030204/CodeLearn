@@ -5,6 +5,7 @@ namespace CodeLearn.Judge.Entities;
 public sealed class Problem : BaseEntity, IAuditableEntity
 {
     public Guid CategoryId { get; set; }
+    public string Scope { get; set; } = "Practice";
     public Guid? LessonId { get; set; }
     public string Code { get; set; } = string.Empty;
     public string Title { get; set; } = string.Empty;

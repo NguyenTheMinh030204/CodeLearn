@@ -744,6 +744,11 @@ public sealed class AdminLearningService(
             await tx.CommitAsync(ct);
         }
 
+        if (lessonType == "Practice" && problemId.HasValue)
+        {
+            await db.AttachProblemToLessonAsync(problemId.Value, lesson.Id, ct);
+        }
+
         if (lesson.IsPublished)
         {
             await NotifyEnrolledLearnersNewLessonAsync(
@@ -752,6 +757,11 @@ public sealed class AdminLearningService(
                 lesson.Id,
                 lesson.Title,
                 ct);
+        }
+
+        if (lessonType == "Practice" && problemId.HasValue)
+        {
+            await db.AttachProblemToLessonAsync(problemId.Value, lesson.Id, ct);
         }
 
         return new AdminLessonDto(
@@ -858,6 +868,11 @@ public sealed class AdminLearningService(
                 await db.SaveChangesAsync(ct);
                 await tx.CommitAsync(ct);
             }
+        }
+
+        if (lessonType == "Practice" && problemId.HasValue)
+        {
+            await db.AttachProblemToLessonAsync(problemId.Value, lesson.Id, ct);
         }
 
         return new AdminLessonDto(
@@ -1292,9 +1307,11 @@ public sealed class AdminLearningService(
 
         if (normalizedType == "Practice")
         {
-            if (!request.ProblemId.HasValue || !await db.ProblemExistsAsync(request.ProblemId.Value, ct))
+            if (!request.ProblemId.HasValue || !await db.IsProblemValidForLessonAsync(request.ProblemId.Value, ct))
             {
-                throw new NotFoundException("Vui lòng chọn bài tập lập trình hợp lệ cho mục thực hành.", "PROBLEM_NOT_FOUND");
+                throw new NotFoundException(
+                    "Vui lòng chọn hoặc tạo bài tập thuộc phạm vi Khóa học (Lesson) cho mục thực hành.",
+                    "PROBLEM_NOT_FOUND");
             }
             return ("Practice", request.ProblemId.Value);
         }
