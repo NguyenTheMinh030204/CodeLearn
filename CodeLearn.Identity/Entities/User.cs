@@ -2,7 +2,6 @@ using CodeLearn.Shared.Entities;
 
 namespace CodeLearn.Identity.Entities;
 
-// Map thẳng vào bảng users theo ERD 22 bảng, không dùng bộ bảng AspNet* mặc định để giữ CSDL gọn chuẩn 3NF.
 public sealed class User : BaseEntity, IAuditableEntity
 {
     public string Code { get; set; } = string.Empty;
