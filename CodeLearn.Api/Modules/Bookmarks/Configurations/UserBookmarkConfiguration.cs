@@ -12,7 +12,7 @@ public sealed class UserBookmarkConfiguration : IEntityTypeConfiguration<UserBoo
         {
             t.HasCheckConstraint(
                 "ck_user_bookmarks_target_type",
-                "target_type IN ('Course', 'Lesson', 'Problem')");
+                "target_type IN ('Lesson', 'Problem')");
         });
 
         builder.HasKey(x => x.Id);

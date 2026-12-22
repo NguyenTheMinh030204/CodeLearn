@@ -427,7 +427,7 @@ namespace CodeLearn.Api.Migrations
 
                     b.ToTable("user_bookmarks", null, t =>
                         {
-                            t.HasCheckConstraint("ck_user_bookmarks_target_type", "target_type IN ('Course', 'Lesson', 'Problem')");
+                            t.HasCheckConstraint("ck_user_bookmarks_target_type", "target_type IN ('Lesson', 'Problem')");
                         });
                 });
 
@@ -795,6 +795,14 @@ namespace CodeLearn.Api.Migrations
                         .HasDefaultValue("Algorithm")
                         .HasColumnName("problem_type");
 
+                    b.Property<string>("Scope")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)")
+                        .HasDefaultValue("Practice")
+                        .HasColumnName("scope");
+
                     b.Property<string>("Slug")
                         .IsRequired()
                         .HasMaxLength(255)
@@ -845,6 +853,8 @@ namespace CodeLearn.Api.Migrations
 
                     b.HasIndex("IsPublished", "LessonId");
 
+                    b.HasIndex("IsPublished", "Scope");
+
                     b.ToTable("problems", null, t =>
                         {
                             t.HasCheckConstraint("ck_problems_attempt_duration", "attempt_duration_minutes IS NULL OR attempt_duration_minutes > 0");
@@ -852,6 +862,8 @@ namespace CodeLearn.Api.Migrations
                             t.HasCheckConstraint("ck_problems_difficulty", "difficulty IN ('Easy', 'Medium', 'Hard')");
 
                             t.HasCheckConstraint("ck_problems_memory_limit", "memory_limit_kb > 0");
+
+                            t.HasCheckConstraint("ck_problems_scope", "scope IN ('Practice', 'Lesson', 'Contest')");
 
                             t.HasCheckConstraint("ck_problems_time_limit", "time_limit_ms > 0");
 
@@ -1203,6 +1215,10 @@ namespace CodeLearn.Api.Migrations
                         .HasColumnType("integer")
                         .HasDefaultValue(0)
                         .HasColumnName("points_awarded");
+
+                    b.Property<int?>("SolveDurationSeconds")
+                        .HasColumnType("integer")
+                        .HasColumnName("solve_duration_seconds");
 
                     b.Property<DateTimeOffset>("SolvedAt")
                         .ValueGeneratedOnAdd()

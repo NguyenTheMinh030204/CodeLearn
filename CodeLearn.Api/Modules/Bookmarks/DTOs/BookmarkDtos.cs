@@ -13,4 +13,6 @@ public sealed record BookmarkItemDto(
     string? Code,
     string Url,
     string? Badge,
-    DateTimeOffset CreatedAt);
+    DateTimeOffset CreatedAt,
+    bool IsLocked = false,
+    string? LockReason = null);

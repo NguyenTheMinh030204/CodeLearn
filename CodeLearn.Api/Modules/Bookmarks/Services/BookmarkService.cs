@@ -1,6 +1,7 @@
 using CodeLearn.Api.Data;
 using CodeLearn.Api.Modules.Bookmarks.DTOs;
 using CodeLearn.Api.Modules.Bookmarks.Entities;
+using CodeLearn.Judge.Data;
 using CodeLearn.Shared.Exceptions;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
@@ -16,7 +17,7 @@ public sealed class BookmarkService(CodeLearnDbContext db) : IBookmarkService
     {
         var query = db.UserBookmarks
             .AsNoTracking()
-            .Where(b => b.UserId == userId);
+            .Where(b => b.UserId == userId && (b.TargetType == "Lesson" || b.TargetType == "Problem"));
 
         if (!string.IsNullOrWhiteSpace(targetType))
         {
@@ -33,22 +34,18 @@ public sealed class BookmarkService(CodeLearnDbContext db) : IBookmarkService
             return [];
         }
 
-        var courseIds = bookmarks.Where(b => b.TargetType == "Course").Select(b => b.TargetId).Distinct().ToList();
         var lessonIds = bookmarks.Where(b => b.TargetType == "Lesson").Select(b => b.TargetId).Distinct().ToList();
         var problemIds = bookmarks.Where(b => b.TargetType == "Problem").Select(b => b.TargetId).Distinct().ToList();
-
-        var courses = courseIds.Count == 0
-            ? new Dictionary<Guid, (string Code, string Title, string Level)>()
-            : await db.Courses
-                .AsNoTracking()
-                .Where(c => courseIds.Contains(c.Id) && c.IsPublished)
-                .ToDictionaryAsync(c => c.Id, c => (c.Code, c.Title, c.Level), ct);
 
         var lessons = lessonIds.Count == 0
             ? new Dictionary<Guid, (string Title, string CourseTitle)>()
             : await db.Lessons
                 .AsNoTracking()
-                .Where(l => lessonIds.Contains(l.Id) && l.IsPublished)
+                .Where(l =>
+                    lessonIds.Contains(l.Id) &&
+                    l.IsPublished &&
+                    l.Chapter.Course.IsPublished &&
+                    l.Chapter.Course.DeletedAt == null)
                 .Select(l => new { l.Id, l.Title, CourseTitle = l.Chapter.Course.Title })
                 .ToDictionaryAsync(l => l.Id, l => (l.Title, l.CourseTitle), ct);
 
@@ -62,23 +59,57 @@ public sealed class BookmarkService(CodeLearnDbContext db) : IBookmarkService
         var result = new List<BookmarkItemDto>(bookmarks.Count);
         foreach (var b in bookmarks)
         {
-            if (b.TargetType == "Course" && courses.TryGetValue(b.TargetId, out var c))
+            if (b.TargetType == "Lesson" && lessons.TryGetValue(b.TargetId, out var l))
             {
+                var access = await db.EvaluateLessonAccessAsync(userId, b.TargetId, ct);
+                if (access.IsHiddenOrNotFound)
+                {
+                    continue;
+                }
+
+                var isLocked = !access.CanAccess;
+                var url = isLocked && !string.IsNullOrWhiteSpace(access.RedirectUrl)
+                    ? access.RedirectUrl
+                    : $"/app/lessons/{b.TargetId}";
+
                 result.Add(new BookmarkItemDto(
-                    b.Id, "Course", b.TargetId, c.Title, null, c.Code,
-                    $"/app/courses/{b.TargetId}", c.Level, b.CreatedAt));
-            }
-            else if (b.TargetType == "Lesson" && lessons.TryGetValue(b.TargetId, out var l))
-            {
-                result.Add(new BookmarkItemDto(
-                    b.Id, "Lesson", b.TargetId, l.Title, l.CourseTitle, null,
-                    $"/app/lessons/{b.TargetId}", null, b.CreatedAt));
+                    b.Id,
+                    "Lesson",
+                    b.TargetId,
+                    l.Title,
+                    l.CourseTitle,
+                    null,
+                    url,
+                    null,
+                    b.CreatedAt,
+                    isLocked,
+                    isLocked ? access.LockReason : null));
             }
             else if (b.TargetType == "Problem" && problems.TryGetValue(b.TargetId, out var p))
             {
+                var access = await db.EvaluateProblemAccessAsync(userId, b.TargetId, ct);
+                if (access.IsHiddenOrNotFound)
+                {
+                    continue;
+                }
+
+                var isLocked = !access.CanAccess;
+                var url = isLocked && !string.IsNullOrWhiteSpace(access.RedirectUrl)
+                    ? access.RedirectUrl
+                    : $"/app/problems/{b.TargetId}";
+
                 result.Add(new BookmarkItemDto(
-                    b.Id, "Problem", b.TargetId, p.Title, null, p.Code,
-                    $"/app/problems/{b.TargetId}", p.Difficulty, b.CreatedAt));
+                    b.Id,
+                    "Problem",
+                    b.TargetId,
+                    p.Title,
+                    null,
+                    p.Code,
+                    url,
+                    p.Difficulty,
+                    b.CreatedAt,
+                    isLocked,
+                    isLocked ? access.LockReason : null));
             }
         }
 
@@ -117,17 +148,23 @@ public sealed class BookmarkService(CodeLearnDbContext db) : IBookmarkService
             return new ToggleBookmarkResponse(false);
         }
 
-        var targetExists = normalized switch
+        var access = normalized switch
         {
-            "Course" => await db.Courses.AsNoTracking().AnyAsync(c => c.Id == request.TargetId && c.IsPublished, ct),
-            "Lesson" => await db.Lessons.AsNoTracking().AnyAsync(l => l.Id == request.TargetId && l.IsPublished, ct),
-            "Problem" => await db.Problems.AsNoTracking().AnyAsync(p => p.Id == request.TargetId && p.IsPublished, ct),
-            _ => false
+            "Lesson" => await db.EvaluateLessonAccessAsync(userId, request.TargetId, ct),
+            "Problem" => await db.EvaluateProblemAccessAsync(userId, request.TargetId, ct),
+            _ => new ProblemAccessStatus(false, true, "VALIDATION_ERROR", null, null)
         };
 
-        if (!targetExists)
+        if (!access.CanAccess)
         {
-            throw new NotFoundException("Không tìm thấy nội dung cần lưu.", "BOOKMARK_TARGET_NOT_FOUND");
+            if (access.IsHiddenOrNotFound)
+            {
+                throw new NotFoundException("Không tìm thấy nội dung cần lưu.", "BOOKMARK_TARGET_NOT_FOUND");
+            }
+
+            throw new ForbiddenException(
+                access.LockReason ?? "Bạn chưa đủ quyền để lưu nội dung này.",
+                access.ErrorCode ?? "FORBIDDEN");
         }
 
         db.UserBookmarks.Add(new UserBookmark
@@ -154,10 +191,9 @@ public sealed class BookmarkService(CodeLearnDbContext db) : IBookmarkService
     {
         return rawType.Trim().ToLowerInvariant() switch
         {
-            "course" => "Course",
             "lesson" => "Lesson",
             "problem" => "Problem",
-            _ => throw new AppException("Loại mục lưu phải là Course, Lesson hoặc Problem.", 400, "VALIDATION_ERROR")
+            _ => throw new AppException("Loại mục lưu phải là Lesson hoặc Problem.", 400, "VALIDATION_ERROR")
         };
     }
 }
