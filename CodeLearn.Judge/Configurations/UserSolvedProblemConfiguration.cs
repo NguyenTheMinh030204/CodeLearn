@@ -16,6 +16,7 @@ public sealed class UserSolvedProblemConfiguration : IEntityTypeConfiguration<Us
         builder.Property(x => x.FirstAcceptedSubmissionId).HasColumnName("first_accepted_submission_id");
         builder.Property(x => x.IsOvertime).HasColumnName("is_overtime").HasDefaultValue(false).IsRequired();
         builder.Property(x => x.PointsAwarded).HasColumnName("points_awarded").HasDefaultValue(0).IsRequired();
+        builder.Property(x => x.SolveDurationSeconds).HasColumnName("solve_duration_seconds");
         builder.Property(x => x.SolvedAt).HasColumnName("solved_at").HasDefaultValueSql("NOW()").IsRequired();
 
         builder.HasOne(x => x.Problem)

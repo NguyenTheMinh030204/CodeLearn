@@ -33,7 +33,7 @@ public sealed partial class CodeLearnDbContext
 
         var solvedRows = await UserSolvedProblems
             .AsNoTracking()
-            .Where(sp => sp.UserId == userId && sp.Problem.LessonId == null)
+            .Where(sp => sp.UserId == userId && sp.Problem.Scope == "Practice")
             .Select(sp => new { sp.ProblemId, sp.PointsAwarded })
             .ToListAsync(ct);
 
@@ -153,7 +153,7 @@ public sealed partial class CodeLearnDbContext
         // Gợi ý tối đa 4 bài tập đã xuất bản trong kho bài tập mà học viên chưa giải xong.
         var recommendedRaw = await Problems
             .AsNoTracking()
-            .Where(p => p.IsPublished && p.LessonId == null && !solvedSet.Contains(p.Id))
+            .Where(p => p.IsPublished && p.Scope == "Practice" && !solvedSet.Contains(p.Id))
             .OrderBy(p => p.Difficulty == "Easy" ? 0 : p.Difficulty == "Medium" ? 1 : 2)
             .ThenBy(p => p.Code)
             .Take(4)
@@ -223,7 +223,7 @@ public sealed partial class CodeLearnDbContext
         // Gom nhóm điểm và số bài đã giải ngay dưới PostgreSQL thay vì kéo cả bảng lên RAM.
         var solvedQuery = UserSolvedProblems
             .AsNoTracking()
-            .Where(sp => sp.Problem.LessonId == null);
+            .Where(sp => sp.Problem.Scope == "Practice");
         if (sinceUtc.HasValue)
         {
             solvedQuery = solvedQuery.Where(sp => sp.SolvedAt >= sinceUtc.Value);
@@ -235,13 +235,14 @@ public sealed partial class CodeLearnDbContext
             {
                 UserId = g.Key,
                 SolvedCount = g.Count(),
-                TotalPoints = g.Sum(x => x.PointsAwarded)
+                TotalPoints = g.Sum(x => x.PointsAwarded),
+                TotalSolveDurationSeconds = g.Sum(x => x.SolveDurationSeconds ?? 0)
             })
             .ToDictionaryAsync(x => x.UserId, ct);
 
         var subQuery = Submissions
             .AsNoTracking()
-            .Where(s => s.Status == "Accepted" && s.Problem.LessonId == null);
+            .Where(s => s.Status == "Accepted" && s.Problem.Scope == "Practice");
         if (sinceUtc.HasValue)
         {
             subQuery = subQuery.Where(s => s.SubmittedAt >= sinceUtc.Value);
@@ -269,11 +270,13 @@ public sealed partial class CodeLearnDbContext
                     u.AvatarUrl,
                     SolvedCount = s?.SolvedCount ?? 0,
                     TotalPoints = s?.TotalPoints ?? 0,
+                    TotalSolveDurationSeconds = s?.TotalSolveDurationSeconds ?? 0,
                     AcceptedCount = acceptedByUser.GetValueOrDefault(u.Id, 0)
                 };
             })
             .OrderByDescending(x => x.TotalPoints)
             .ThenByDescending(x => x.SolvedCount)
+            .ThenBy(x => x.TotalSolveDurationSeconds > 0 ? x.TotalSolveDurationSeconds : int.MaxValue)
             .ThenByDescending(x => x.AcceptedCount)
             .ThenBy(x => x.FullName)
             .ToList();
@@ -287,7 +290,8 @@ public sealed partial class CodeLearnDbContext
                 x.SolvedCount,
                 x.TotalPoints,
                 x.AcceptedCount,
-                false))
+                false,
+                x.TotalSolveDurationSeconds > 0 ? x.TotalSolveDurationSeconds : null))
             .ToList();
     }
 
@@ -304,7 +308,7 @@ public sealed partial class CodeLearnDbContext
 
         var solvedProfileRows = await UserSolvedProblems
             .AsNoTracking()
-            .Where(sp => sp.UserId == userId && sp.Problem.LessonId == null)
+            .Where(sp => sp.UserId == userId && sp.Problem.Scope == "Practice")
             .Select(sp => new { sp.Problem.Difficulty, sp.PointsAwarded })
             .ToListAsync(ct);
 
@@ -322,7 +326,7 @@ public sealed partial class CodeLearnDbContext
             {
                 Total = g.Count(),
                 Accepted = g.Count(s => s.Status == "Accepted"),
-                AcceptedIndependent = g.Count(s => s.Status == "Accepted" && s.Problem.LessonId == null)
+                AcceptedIndependent = g.Count(s => s.Status == "Accepted" && s.Problem.Scope == "Practice")
             })
             .FirstOrDefaultAsync(ct);
 
@@ -378,7 +382,7 @@ public sealed partial class CodeLearnDbContext
 
         var problemCountByCategory = await UserSolvedProblems
             .AsNoTracking()
-            .Where(sp => sp.UserId == userId && sp.Problem.LessonId == null)
+            .Where(sp => sp.UserId == userId && sp.Problem.Scope == "Practice")
             .GroupBy(sp => sp.Problem.CategoryId)
             .Select(g => new { CategoryId = g.Key, Count = g.Count() })
             .ToDictionaryAsync(x => x.CategoryId, x => x.Count, ct);
@@ -544,7 +548,7 @@ public sealed partial class CodeLearnDbContext
     {
         var solvedAgg = await UserSolvedProblems
             .AsNoTracking()
-            .Where(sp => sp.UserId == userId && sp.Problem.LessonId == null)
+            .Where(sp => sp.UserId == userId && sp.Problem.Scope == "Practice")
             .GroupBy(_ => 1)
             .Select(g => new { Points = g.Sum(x => x.PointsAwarded), Count = g.Count() })
             .FirstOrDefaultAsync(ct);
@@ -656,12 +660,12 @@ public sealed partial class CodeLearnDbContext
             {
                 u.FullName,
                 Points = UserSolvedProblems
-                    .Where(sp => sp.UserId == u.Id && sp.Problem.LessonId == null)
+                    .Where(sp => sp.UserId == u.Id && sp.Problem.Scope == "Practice")
                     .Sum(sp => (int?)sp.PointsAwarded) ?? 0,
                 Solved = UserSolvedProblems
-                    .Count(sp => sp.UserId == u.Id && sp.Problem.LessonId == null),
+                    .Count(sp => sp.UserId == u.Id && sp.Problem.Scope == "Practice"),
                 Accepted = Submissions
-                    .Count(s => s.UserId == u.Id && s.Status == "Accepted" && s.Problem.LessonId == null)
+                    .Count(s => s.UserId == u.Id && s.Status == "Accepted" && s.Problem.Scope == "Practice")
             })
             .CountAsync(x =>
                 x.Points > targetPoints

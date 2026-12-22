@@ -8,6 +8,7 @@ public sealed class UserSolvedProblem
     public Guid? FirstAcceptedSubmissionId { get; set; }
     public bool IsOvertime { get; set; }
     public int PointsAwarded { get; set; }
+    public int? SolveDurationSeconds { get; set; }
     public DateTimeOffset SolvedAt { get; set; }
 
     public Problem Problem { get; set; } = null!;

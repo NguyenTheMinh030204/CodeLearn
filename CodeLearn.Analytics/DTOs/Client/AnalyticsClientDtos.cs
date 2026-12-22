@@ -67,7 +67,8 @@ public sealed record LeaderboardEntryDto(
     int SolvedCount,
     int TotalPoints,
     int AcceptedCount,
-    bool IsCurrentUser);
+    bool IsCurrentUser,
+    int? TotalSolveDurationSeconds = null);
 
 public sealed record SolvedByDifficultyDto(
     int Easy,
