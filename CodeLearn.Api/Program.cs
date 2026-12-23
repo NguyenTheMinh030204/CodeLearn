@@ -10,12 +10,15 @@ using CodeLearn.Api.Modules.Audit.Interceptors;
 using CodeLearn.Api.Modules.Audit.Services;
 using CodeLearn.Api.Modules.Analytics;
 using CodeLearn.Api.Modules.Bookmarks;
+using CodeLearn.Api.Modules.CommunityChat;
 using CodeLearn.Api.Modules.Identity;
 using CodeLearn.Api.Modules.Judge;
 using CodeLearn.Api.Modules.Learning;
+using CodeLearn.Api.Modules.Notes;
 using CodeLearn.Api.Modules.Notifications;
 using CodeLearn.Shared.Caching;
 using CodeLearn.Shared.Exceptions;
+using CodeLearn.Shared.Presence;
 using CodeLearn.Shared.Security;
 using CodeLearn.Shared.Storage;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
@@ -66,6 +69,7 @@ builder.Services.AddSingleton<IConnectionMultiplexer>(_ =>
     return ConnectionMultiplexer.Connect(config);
 });
 builder.Services.AddScoped<IRedisCacheService, RedisCacheService>();
+builder.Services.AddSingleton<IUserPresenceService, RedisUserPresenceService>();
 
 var minioEndpoint = builder.Configuration["MinIO:Endpoint"] ?? "localhost:9000";
 var minioAccessKey = builder.Configuration["MinIO:AccessKey"]
@@ -106,7 +110,9 @@ builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
                 var accessToken = context.Request.Query["access_token"];
                 var path = context.HttpContext.Request.Path;
                 if (!string.IsNullOrEmpty(accessToken) &&
-                    (path.StartsWithSegments("/hubs/judge") || path.StartsWithSegments("/hubs/notifications")))
+                    (path.StartsWithSegments("/hubs/judge") ||
+                     path.StartsWithSegments("/hubs/notifications") ||
+                     path.StartsWithSegments("/hubs/community-chat")))
                 {
                     context.Token = accessToken;
                 }
@@ -237,6 +243,8 @@ builder.Services.AddJudgeModule(builder.Configuration);
 builder.Services.AddAnalyticsModule();
 builder.Services.AddNotificationModule();
 builder.Services.AddBookmarkModule();
+builder.Services.AddLessonNoteModule();
+builder.Services.AddCommunityChatModule();
 builder.Services.AddSignalR();
 builder.Services.AddScoped<IAuditLogService, AuditLogService>();
 builder.Services.AddSingleton<AuditLogBackgroundService>();
@@ -290,6 +298,7 @@ app.UseMiddleware<AuditLoggingMiddleware>();
 app.UseRateLimiter();
 app.UseAuthentication();
 app.UseAuthorization();
+app.UseMiddleware<UserPresenceMiddleware>();
 
 app.MapGet("/health", async (CodeLearnDbContext db, IConnectionMultiplexer redis) =>
 {
@@ -314,6 +323,8 @@ app.MapAnalyticsEndpoints();
 app.MapAdminAuditLogEndpoints();
 app.MapNotificationModule();
 app.MapBookmarkModule();
+app.MapLessonNoteModule();
+app.MapCommunityChatModule();
 
 app.Run();
 
