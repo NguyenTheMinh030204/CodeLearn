@@ -8,6 +8,7 @@ using CodeLearn.Api.Middlewares;
 using CodeLearn.Api.Modules.Audit.Endpoints;
 using CodeLearn.Api.Modules.Audit.Interceptors;
 using CodeLearn.Api.Modules.Audit.Services;
+using CodeLearn.Api.Modules.AI;
 using CodeLearn.Api.Modules.Analytics;
 using CodeLearn.Api.Modules.Bookmarks;
 using CodeLearn.Api.Modules.CommunityChat;
@@ -245,6 +246,7 @@ builder.Services.AddNotificationModule();
 builder.Services.AddBookmarkModule();
 builder.Services.AddLessonNoteModule();
 builder.Services.AddCommunityChatModule();
+builder.Services.AddAiModule(builder.Configuration);
 builder.Services.AddSignalR();
 builder.Services.AddScoped<IAuditLogService, AuditLogService>();
 builder.Services.AddSingleton<AuditLogBackgroundService>();
@@ -325,6 +327,7 @@ app.MapNotificationModule();
 app.MapBookmarkModule();
 app.MapLessonNoteModule();
 app.MapCommunityChatModule();
+app.MapAiModule();
 
 app.Run();
 
