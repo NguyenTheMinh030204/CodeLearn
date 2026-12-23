@@ -1,3 +1,4 @@
+using CodeLearn.AI.Data;
 using CodeLearn.AI.Entities;
 using CodeLearn.Analytics.Data;
 using CodeLearn.Analytics.Entities;
@@ -19,7 +20,7 @@ namespace CodeLearn.Api.Data;
 
 // Gom DbContext về CodeLearn.Api để nạp cấu hình từ cả 5 module, tránh phụ thuộc vòng tròn.
 public sealed partial class CodeLearnDbContext(DbContextOptions<CodeLearnDbContext> options)
-    : DbContext(options), IIdentityDbContext, ILearningDbContext, IJudgeDbContext, IAnalyticsDbContext, ICommunityChatDbContext
+    : DbContext(options), IIdentityDbContext, ILearningDbContext, IJudgeDbContext, IAnalyticsDbContext, ICommunityChatDbContext, IAiDbContext
 {
     // Module Identity
     public DbSet<User> Users => Set<User>();

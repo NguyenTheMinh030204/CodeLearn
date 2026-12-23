@@ -1,3 +1,5 @@
+using CodeLearn.AI.Data;
+using CodeLearn.AI.DTOs;
 using CodeLearn.AI.Entities;
 using CodeLearn.Analytics.Entities;
 using CodeLearn.CommunityChat.Data;
@@ -8,6 +10,7 @@ using CodeLearn.Learning.Entities;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
 using Pgvector;
+using Pgvector.EntityFrameworkCore;
 
 namespace CodeLearn.Api.Data;
 
@@ -619,5 +622,245 @@ public sealed partial class CodeLearnDbContext
             .Where(u => userIds.Contains(u.Id))
             .Select(u => new ChatUserSummary(u.Id, u.FullName, u.AvatarUrl, u.Role))
             .ToDictionaryAsync(u => u.UserId, ct);
+    }
+
+    public async Task<AiCourseContext?> GetAiCourseContextAsync(
+        Guid courseId,
+        Guid userId,
+        CancellationToken ct = default)
+    {
+        var course = await Courses
+            .AsNoTracking()
+            .Where(c => c.Id == courseId && c.DeletedAt == null && c.IsPublished)
+            .Select(c => new AiCourseContext(c.Id, c.Title, c.Level, c.Description))
+            .FirstOrDefaultAsync(ct);
+
+        if (course is null)
+        {
+            return null;
+        }
+
+        var enrolled = await Enrollments
+            .AsNoTracking()
+            .AnyAsync(e => e.CourseId == courseId && e.UserId == userId, ct);
+
+        return enrolled ? course : null;
+    }
+
+    public async Task<AiLessonContext?> GetAiLessonContextAsync(
+        Guid lessonId,
+        Guid userId,
+        CancellationToken ct = default)
+    {
+        var lesson = await Lessons
+            .AsNoTracking()
+            .Where(l => l.Id == lessonId && l.IsPublished && l.Chapter.Course.IsPublished && l.Chapter.Course.DeletedAt == null)
+            .Select(l => new AiLessonContext(
+                l.Id,
+                l.Chapter.CourseId,
+                l.Chapter.Course.Title,
+                l.Title,
+                l.ContentMarkdown))
+            .FirstOrDefaultAsync(ct);
+
+        if (lesson is null)
+        {
+            return null;
+        }
+
+        var enrolled = await Enrollments
+            .AsNoTracking()
+            .AnyAsync(e => e.CourseId == lesson.CourseId && e.UserId == userId, ct);
+
+        return enrolled ? lesson : null;
+    }
+
+    public async Task<AiProblemContext?> GetAiProblemContextAsync(
+        Guid problemId,
+        CancellationToken ct = default)
+    {
+        var problem = await Problems
+            .AsNoTracking()
+            .Where(p => p.Id == problemId && p.IsPublished)
+            .Select(p => new
+            {
+                p.Id,
+                p.Code,
+                p.Title,
+                p.Difficulty,
+                p.Scope,
+                p.DescriptionMarkdown,
+                p.TimeLimitMs,
+                p.MemoryLimitKb
+            })
+            .FirstOrDefaultAsync(ct);
+
+        if (problem is null)
+        {
+            return null;
+        }
+
+        var now = DateTimeOffset.UtcNow;
+        var isInActiveContest = await ContestProblems
+            .AsNoTracking()
+            .AnyAsync(cp => cp.ProblemId == problemId
+                && cp.Contest.IsPublished
+                && cp.Contest.StartAt <= now
+                && cp.Contest.EndAt >= now, ct);
+
+        var samples = await TestCases
+            .AsNoTracking()
+            .Where(t => t.ProblemId == problemId && t.IsSample)
+            .OrderBy(t => t.OrderIndex)
+            .Take(3)
+            .Select(t => new { t.Input, t.ExpectedOutput })
+            .ToListAsync(ct);
+
+        return new AiProblemContext(
+            problem.Id,
+            problem.Code,
+            problem.Title,
+            problem.Difficulty,
+            problem.Scope,
+            isInActiveContest,
+            problem.DescriptionMarkdown,
+            problem.TimeLimitMs,
+            problem.MemoryLimitKb,
+            samples.Select(s => (s.Input, s.ExpectedOutput)).ToList());
+    }
+
+    public Task<AiSubmissionContext?> GetAiSubmissionContextAsync(
+        Guid submissionId,
+        Guid userId,
+        CancellationToken ct = default)
+    {
+        return Submissions
+            .AsNoTracking()
+            .Where(s => s.Id == submissionId && s.UserId == userId)
+            .Select(s => new AiSubmissionContext(
+                s.Id,
+                s.ProblemId,
+                s.Status,
+                s.CompileOutput,
+                s.ErrorMessage,
+                s.SourceCode))
+            .FirstOrDefaultAsync(ct);
+    }
+
+    public Task<string?> GetAiLanguageNameAsync(
+        Guid languageId,
+        CancellationToken ct = default)
+    {
+        return ProgrammingLanguages
+            .AsNoTracking()
+            .Where(l => l.Id == languageId)
+            .Select(l => l.Name)
+            .FirstOrDefaultAsync(ct);
+    }
+
+    public async Task<IReadOnlyList<AiRagChunk>> SearchLessonEmbeddingsAsync(
+        float[] queryEmbedding,
+        Guid? courseId,
+        Guid? lessonId,
+        int topK,
+        CancellationToken ct = default)
+    {
+        var vector = new Vector(queryEmbedding);
+
+        var query = from emb in LessonEmbeddings.AsNoTracking()
+                    join lesson in Lessons.AsNoTracking() on emb.LessonId equals lesson.Id
+                    where lesson.IsPublished
+                       && lesson.Chapter.Course.IsPublished
+                       && lesson.Chapter.Course.DeletedAt == null
+                    select new { emb, lesson.Title, lesson.Chapter.CourseId };
+
+        if (lessonId.HasValue)
+        {
+            query = query.Where(x => x.emb.LessonId == lessonId.Value);
+        }
+        else if (courseId.HasValue)
+        {
+            query = query.Where(x => x.CourseId == courseId.Value);
+        }
+
+        return await query
+            .OrderBy(x => x.emb.Embedding.CosineDistance(vector))
+            .Take(topK)
+            .Select(x => new AiRagChunk(
+                x.emb.LessonId,
+                x.Title,
+                x.emb.ChunkIndex,
+                x.emb.ChunkContent))
+            .ToListAsync(ct);
+    }
+
+    public async Task<IReadOnlyList<AiCatalogCourseItem>> GetPublishedCoursesForAiAsync(
+        CancellationToken ct = default)
+    {
+        return await Courses
+            .AsNoTracking()
+            .Where(c => c.IsPublished && c.DeletedAt == null)
+            .OrderBy(c => c.Level)
+            .ThenBy(c => c.Title)
+            .Take(20)
+            .Select(c => new AiCatalogCourseItem(
+                c.Id,
+                c.Title,
+                c.Level,
+                c.Category.Name))
+            .ToListAsync(ct);
+    }
+
+    public async Task<IReadOnlyList<AdminAiLessonRagDto>> GetAdminAiLessonRagStatusesAsync(
+        CancellationToken ct = default)
+    {
+        var chunkCounts = await LessonEmbeddings
+            .AsNoTracking()
+            .GroupBy(e => e.LessonId)
+            .Select(g => new { LessonId = g.Key, Count = g.Count() })
+            .ToDictionaryAsync(x => x.LessonId, x => x.Count, ct);
+
+        var lessons = await Lessons
+            .AsNoTracking()
+            .Where(l => l.Chapter.Course.DeletedAt == null)
+            .OrderBy(l => l.Chapter.Course.Title)
+            .ThenBy(l => l.Chapter.OrderIndex)
+            .ThenBy(l => l.OrderIndex)
+            .Select(l => new
+            {
+                l.Id,
+                l.ChapterId,
+                l.Title,
+                CourseTitle = l.Chapter.Course.Title,
+                l.EmbeddingStatus,
+                l.LastEmbeddedAt
+            })
+            .ToListAsync(ct);
+
+        return lessons
+            .Select(l => new AdminAiLessonRagDto(
+                l.Id,
+                l.ChapterId,
+                l.Title,
+                l.CourseTitle,
+                l.EmbeddingStatus,
+                chunkCounts.GetValueOrDefault(l.Id, 0),
+                l.LastEmbeddedAt))
+            .ToList();
+    }
+
+    public async Task<IReadOnlyDictionary<Guid, string>> GetAiUserNamesAsync(
+        IReadOnlyCollection<Guid> userIds,
+        CancellationToken ct = default)
+    {
+        if (userIds.Count == 0)
+        {
+            return new Dictionary<Guid, string>();
+        }
+
+        return await Users
+            .AsNoTracking()
+            .Where(u => userIds.Contains(u.Id))
+            .ToDictionaryAsync(u => u.Id, u => u.FullName, ct);
     }
 }
