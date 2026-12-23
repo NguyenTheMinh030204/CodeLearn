@@ -1,5 +1,6 @@
 using CodeLearn.AI.Entities;
 using CodeLearn.Analytics.Entities;
+using CodeLearn.CommunityChat.Data;
 using CodeLearn.Judge.Data;
 using CodeLearn.Judge.DTOs.Admin;
 using CodeLearn.Learning.DTOs.Client;
@@ -602,5 +603,21 @@ public sealed partial class CodeLearnDbContext
         }
 
         return new ProblemAccessStatus(false, true, "PROBLEM_NOT_FOUND", null, null);
+    }
+
+    public async Task<IReadOnlyDictionary<Guid, ChatUserSummary>> GetChatUserSummariesAsync(
+        IReadOnlyCollection<Guid> userIds,
+        CancellationToken ct = default)
+    {
+        if (userIds.Count == 0)
+        {
+            return new Dictionary<Guid, ChatUserSummary>();
+        }
+
+        return await Users
+            .AsNoTracking()
+            .Where(u => userIds.Contains(u.Id))
+            .Select(u => new ChatUserSummary(u.Id, u.FullName, u.AvatarUrl, u.Role))
+            .ToDictionaryAsync(u => u.UserId, ct);
     }
 }

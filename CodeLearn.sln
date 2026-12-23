@@ -17,6 +17,8 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "CodeLearn.AI", "CodeLearn.A
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "CodeLearn.Analytics", "CodeLearn.Analytics\CodeLearn.Analytics.csproj", "{0477E890-EC45-40A8-9A60-75A165DF8354}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "CodeLearn.CommunityChat", "CodeLearn.CommunityChat\CodeLearn.CommunityChat.csproj", "{C333C5D4-37FA-4B89-BBE5-3586D7E63F51}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -111,6 +113,18 @@ Global
 		{0477E890-EC45-40A8-9A60-75A165DF8354}.Release|x64.Build.0 = Release|Any CPU
 		{0477E890-EC45-40A8-9A60-75A165DF8354}.Release|x86.ActiveCfg = Release|Any CPU
 		{0477E890-EC45-40A8-9A60-75A165DF8354}.Release|x86.Build.0 = Release|Any CPU
+		{C333C5D4-37FA-4B89-BBE5-3586D7E63F51}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{C333C5D4-37FA-4B89-BBE5-3586D7E63F51}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{C333C5D4-37FA-4B89-BBE5-3586D7E63F51}.Debug|x64.ActiveCfg = Debug|Any CPU
+		{C333C5D4-37FA-4B89-BBE5-3586D7E63F51}.Debug|x64.Build.0 = Debug|Any CPU
+		{C333C5D4-37FA-4B89-BBE5-3586D7E63F51}.Debug|x86.ActiveCfg = Debug|Any CPU
+		{C333C5D4-37FA-4B89-BBE5-3586D7E63F51}.Debug|x86.Build.0 = Debug|Any CPU
+		{C333C5D4-37FA-4B89-BBE5-3586D7E63F51}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{C333C5D4-37FA-4B89-BBE5-3586D7E63F51}.Release|Any CPU.Build.0 = Release|Any CPU
+		{C333C5D4-37FA-4B89-BBE5-3586D7E63F51}.Release|x64.ActiveCfg = Release|Any CPU
+		{C333C5D4-37FA-4B89-BBE5-3586D7E63F51}.Release|x64.Build.0 = Release|Any CPU
+		{C333C5D4-37FA-4B89-BBE5-3586D7E63F51}.Release|x86.ActiveCfg = Release|Any CPU
+		{C333C5D4-37FA-4B89-BBE5-3586D7E63F51}.Release|x86.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE

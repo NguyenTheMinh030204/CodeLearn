@@ -21,6 +21,7 @@
   <ItemGroup>
     <ProjectReference Include="..\CodeLearn.AI\CodeLearn.AI.csproj" />
     <ProjectReference Include="..\CodeLearn.Analytics\CodeLearn.Analytics.csproj" />
+    <ProjectReference Include="..\CodeLearn.CommunityChat\CodeLearn.CommunityChat.csproj" />
     <ProjectReference Include="..\CodeLearn.Identity\CodeLearn.Identity.csproj" />
     <ProjectReference Include="..\CodeLearn.Judge\CodeLearn.Judge.csproj" />
     <ProjectReference Include="..\CodeLearn.Learning\CodeLearn.Learning.csproj" />
