@@ -334,6 +334,12 @@ public sealed class AdminJudgeService(IJudgeDbContext db, IJudge0Client judge0Cl
                     "Bài tập đang nằm trong kỳ thi, không thể đổi sang phạm vi khác.",
                     "PROBLEM_IN_CONTEST");
             }
+            if (problem.LessonId.HasValue || await db.IsProblemAttachedToLessonAsync(problemId, ct))
+            {
+                throw new ConflictException(
+                    "Bài tập đang được gắn vào bài học, không thể đổi sang phạm vi khác.",
+                    "PROBLEM_IN_LESSON");
+            }
         }
         problem.Scope = nextScope;
         problem.LessonId = nextScope == "Lesson" ? req.LessonId : null;

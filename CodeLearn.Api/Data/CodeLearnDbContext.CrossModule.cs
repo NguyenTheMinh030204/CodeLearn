@@ -125,6 +125,9 @@ public sealed partial class CodeLearnDbContext
     public Task<bool> LessonExistsAsync(Guid lessonId, CancellationToken ct = default)
         => Lessons.AsNoTracking().AnyAsync(l => l.Id == lessonId, ct);
 
+    public Task<bool> IsProblemAttachedToLessonAsync(Guid problemId, CancellationToken ct = default)
+        => Lessons.AsNoTracking().AnyAsync(l => l.ProblemId == problemId, ct);
+
     public async Task<IReadOnlyDictionary<Guid, JudgeUserSummary>> GetUserSummariesAsync(
         IReadOnlyCollection<Guid> userIds,
         CancellationToken ct = default)

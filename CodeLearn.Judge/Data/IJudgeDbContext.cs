@@ -25,6 +25,7 @@ public interface IJudgeDbContext
     Task<string?> GetCategoryNameAsync(Guid categoryId, CancellationToken ct = default);
     Task<IReadOnlyDictionary<Guid, string>> GetCategoryNamesAsync(IReadOnlyCollection<Guid> categoryIds, CancellationToken ct = default);
     Task<bool> LessonExistsAsync(Guid lessonId, CancellationToken ct = default);
+    Task<bool> IsProblemAttachedToLessonAsync(Guid problemId, CancellationToken ct = default);
     Task<IReadOnlyDictionary<Guid, JudgeUserSummary>> GetUserSummariesAsync(IReadOnlyCollection<Guid> userIds, CancellationToken ct = default);
     Task<IReadOnlyList<UnlockedBadgeDto>> EvaluateAndUnlockBadgesAsync(Guid userId, CancellationToken ct = default);
     Task MarkPracticeLessonsCompletedAsync(Guid userId, Guid problemId, DateTimeOffset completedAt, CancellationToken ct = default);
