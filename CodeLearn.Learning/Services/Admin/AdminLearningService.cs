@@ -685,7 +685,9 @@ public sealed class AdminLearningService(
                 l.CreatedAt,
                 l.UpdatedAt,
                 l.LessonType,
-                l.ProblemId))
+                l.ProblemId,
+                l.PassScorePercent,
+                l.QuizQuestionCount))
             .ToListAsync(ct);
     }
 
@@ -694,7 +696,7 @@ public sealed class AdminLearningService(
         var (chapterInfo, title, slug, contentMarkdown, videoUrl, durationMinutes, orderIndex) =
             await ValidateLessonRequestAsync(null, request, ct);
 
-        var (lessonType, problemId) = await ValidateLessonTypeAndProblemAsync(request, ct);
+        var (lessonType, problemId, passScorePercent, quizQuestionCount) = await ValidateLessonTypeAndProblemAsync(request, ct);
 
         if (request.InsertAfterLessonId.HasValue)
         {
@@ -718,6 +720,8 @@ public sealed class AdminLearningService(
             OrderIndex = orderIndex,
             LessonType = lessonType,
             ProblemId = problemId,
+            PassScorePercent = passScorePercent,
+            QuizQuestionCount = quizQuestionCount,
             IsPublished = request.IsPublished,
             EmbeddingStatus = "Pending",
             LastEmbeddedAt = null
@@ -782,7 +786,9 @@ public sealed class AdminLearningService(
             lesson.CreatedAt,
             lesson.UpdatedAt,
             lesson.LessonType,
-            lesson.ProblemId);
+            lesson.ProblemId,
+            lesson.PassScorePercent,
+            lesson.QuizQuestionCount);
     }
 
     public async Task<AdminLessonDto> UpdateLessonAsync(
@@ -800,7 +806,7 @@ public sealed class AdminLearningService(
         var sameChapter = lesson.ChapterId == request.ChapterId;
         var oldOrderIndex = lesson.OrderIndex;
 
-        var (lessonType, problemId) = await ValidateLessonTypeAndProblemAsync(request, ct);
+        var (lessonType, problemId, passScorePercent, quizQuestionCount) = await ValidateLessonTypeAndProblemAsync(request, ct);
 
         lesson.Title = title;
         lesson.Slug = slug;
@@ -809,6 +815,8 @@ public sealed class AdminLearningService(
         lesson.DurationMinutes = durationMinutes;
         lesson.LessonType = lessonType;
         lesson.ProblemId = problemId;
+        lesson.PassScorePercent = passScorePercent;
+        lesson.QuizQuestionCount = quizQuestionCount;
         lesson.IsPublished = request.IsPublished;
 
         if (contentChanged)
@@ -893,7 +901,9 @@ public sealed class AdminLearningService(
             lesson.CreatedAt,
             lesson.UpdatedAt,
             lesson.LessonType,
-            lesson.ProblemId);
+            lesson.ProblemId,
+            lesson.PassScorePercent,
+            lesson.QuizQuestionCount);
     }
 
     public async Task<AdminLessonDto> UpdateLessonPublishAsync(Guid lessonId, bool isPublished, CancellationToken ct = default)
@@ -939,7 +949,9 @@ public sealed class AdminLearningService(
                 l.CreatedAt,
                 l.UpdatedAt,
                 l.LessonType,
-                l.ProblemId))
+                l.ProblemId,
+                l.PassScorePercent,
+                l.QuizQuestionCount))
             .FirstAsync(ct);
     }
 
@@ -1286,7 +1298,7 @@ public sealed class AdminLearningService(
         return ((chapter.CourseId, chapter.CourseTitle, chapter.Title), title, slug, contentMarkdown, videoUrl, durationMinutes, orderIndex);
     }
 
-    private async Task<(string LessonType, Guid? ProblemId)> ValidateLessonTypeAndProblemAsync(
+    private async Task<(string LessonType, Guid? ProblemId, int PassScorePercent, int? QuizQuestionCount)> ValidateLessonTypeAndProblemAsync(
         UpsertLessonRequest request,
         CancellationToken ct)
     {
@@ -1300,9 +1312,13 @@ public sealed class AdminLearningService(
         {
             normalizedType = "Practice";
         }
+        else if (string.Equals(rawType, "Quiz", StringComparison.OrdinalIgnoreCase))
+        {
+            normalizedType = "Quiz";
+        }
         else
         {
-            throw new AppException("Loại bài học chỉ được phép là Theory hoặc Practice.", 400, "VALIDATION_ERROR");
+            throw new AppException("Loại bài học chỉ được phép là Theory, Practice hoặc Quiz.", 400, "VALIDATION_ERROR");
         }
 
         if (normalizedType == "Practice")
@@ -1313,10 +1329,25 @@ public sealed class AdminLearningService(
                     "Vui lòng chọn hoặc tạo bài tập thuộc phạm vi Khóa học (Lesson) cho mục thực hành.",
                     "PROBLEM_NOT_FOUND");
             }
-            return ("Practice", request.ProblemId.Value);
+            return ("Practice", request.ProblemId.Value, 80, null);
         }
 
-        return ("Theory", null);
+        if (normalizedType == "Quiz")
+        {
+            if (request.PassScorePercent is < 50 or > 100)
+            {
+                throw new AppException("Điểm đạt tối thiểu (PassScorePercent) phải từ 50 đến 100.", 400, "VALIDATION_ERROR");
+            }
+
+            if (request.QuizQuestionCount.HasValue && request.QuizQuestionCount.Value < 1)
+            {
+                throw new AppException("Số câu hỏi mỗi lượt thi phải lớn hơn hoặc bằng 1.", 400, "VALIDATION_ERROR");
+            }
+
+            return ("Quiz", null, request.PassScorePercent, request.QuizQuestionCount);
+        }
+
+        return ("Theory", null, 80, null);
     }
 
     private async Task<(string LessonTitle, string Title, string ResourceType, string Url, long? FileSizeBytes)>

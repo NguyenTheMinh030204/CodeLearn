@@ -48,7 +48,9 @@ public sealed record LessonOutlineDto(
     bool IsCompleted,
     bool IsLocked = false,
     string LessonType = "Theory",
-    Guid? ProblemId = null);
+    Guid? ProblemId = null,
+    int PassScorePercent = 80,
+    int? QuizQuestionCount = null);
 
 public sealed record ChapterOutlineDto(
     Guid Id,
@@ -132,7 +134,9 @@ public sealed record LessonContentDto(
     string EmbeddingStatus,
     DateTimeOffset? LastEmbeddedAt,
     string LessonType = "Theory",
-    Guid? ProblemId = null);
+    Guid? ProblemId = null,
+    int PassScorePercent = 80,
+    int? QuizQuestionCount = null);
 
 public sealed record LessonChapterSummaryDto(
     Guid Id,

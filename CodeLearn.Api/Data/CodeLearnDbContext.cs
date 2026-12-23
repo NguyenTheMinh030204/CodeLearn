@@ -2,7 +2,10 @@ using CodeLearn.AI.Entities;
 using CodeLearn.Analytics.Data;
 using CodeLearn.Analytics.Entities;
 using CodeLearn.Api.Modules.Bookmarks.Entities;
+using CodeLearn.Api.Modules.Notes.Entities;
 using CodeLearn.Api.Modules.Notifications.Entities;
+using CodeLearn.CommunityChat.Data;
+using CodeLearn.CommunityChat.Entities;
 using CodeLearn.Identity.Data;
 using CodeLearn.Identity.Entities;
 using CodeLearn.Judge.Data;
@@ -16,7 +19,7 @@ namespace CodeLearn.Api.Data;
 
 // Gom DbContext về CodeLearn.Api để nạp cấu hình từ cả 5 module, tránh phụ thuộc vòng tròn.
 public sealed partial class CodeLearnDbContext(DbContextOptions<CodeLearnDbContext> options)
-    : DbContext(options), IIdentityDbContext, ILearningDbContext, IJudgeDbContext, IAnalyticsDbContext
+    : DbContext(options), IIdentityDbContext, ILearningDbContext, IJudgeDbContext, IAnalyticsDbContext, ICommunityChatDbContext
 {
     // Module Identity
     public DbSet<User> Users => Set<User>();
@@ -26,6 +29,9 @@ public sealed partial class CodeLearnDbContext(DbContextOptions<CodeLearnDbConte
     public DbSet<Course> Courses => Set<Course>();
     public DbSet<Chapter> Chapters => Set<Chapter>();
     public DbSet<Lesson> Lessons => Set<Lesson>();
+    public DbSet<QuizQuestion> QuizQuestions => Set<QuizQuestion>();
+    public DbSet<QuizOption> QuizOptions => Set<QuizOption>();
+    public DbSet<QuizAttempt> QuizAttempts => Set<QuizAttempt>();
     public DbSet<LearningResource> LearningResources => Set<LearningResource>();
     public DbSet<Enrollment> Enrollments => Set<Enrollment>();
     public DbSet<LessonProgress> LessonProgresses => Set<LessonProgress>();
@@ -65,6 +71,14 @@ public sealed partial class CodeLearnDbContext(DbContextOptions<CodeLearnDbConte
     // Module Bookmarks
     public DbSet<UserBookmark> UserBookmarks => Set<UserBookmark>();
 
+    // Module Notes
+    public DbSet<LessonNote> LessonNotes => Set<LessonNote>();
+
+    // Module CommunityChat
+    public DbSet<CommunityChatMember> CommunityChatMembers => Set<CommunityChatMember>();
+    public DbSet<CommunityChatMessage> CommunityChatMessages => Set<CommunityChatMessage>();
+    public DbSet<CommunityChatReaction> CommunityChatReactions => Set<CommunityChatReaction>();
+
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         base.OnModelCreating(modelBuilder);
@@ -77,6 +91,7 @@ public sealed partial class CodeLearnDbContext(DbContextOptions<CodeLearnDbConte
         modelBuilder.ApplyConfigurationsFromAssembly(typeof(ProgrammingLanguage).Assembly);
         modelBuilder.ApplyConfigurationsFromAssembly(typeof(LessonEmbedding).Assembly);
         modelBuilder.ApplyConfigurationsFromAssembly(typeof(Badge).Assembly);
+        modelBuilder.ApplyConfigurationsFromAssembly(typeof(CommunityChatMember).Assembly);
         modelBuilder.ApplyConfigurationsFromAssembly(typeof(CodeLearnDbContext).Assembly);
 
         ConfigureCrossModuleRelationships(modelBuilder);
@@ -172,6 +187,12 @@ public sealed partial class CodeLearnDbContext(DbContextOptions<CodeLearnDbConte
             .HasForeignKey(x => x.CreatedBy)
             .OnDelete(DeleteBehavior.SetNull);
 
+        modelBuilder.Entity<QuizAttempt>()
+            .HasOne<User>()
+            .WithMany()
+            .HasForeignKey(x => x.UserId)
+            .OnDelete(DeleteBehavior.Cascade);
+
         modelBuilder.Entity<ContestParticipant>()
             .HasOne<User>()
             .WithMany()
@@ -251,6 +272,42 @@ public sealed partial class CodeLearnDbContext(DbContextOptions<CodeLearnDbConte
             .OnDelete(DeleteBehavior.Cascade);
 
         modelBuilder.Entity<UserBookmark>()
+            .HasOne<User>()
+            .WithMany()
+            .HasForeignKey(x => x.UserId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        modelBuilder.Entity<LessonNote>()
+            .HasOne<User>()
+            .WithMany()
+            .HasForeignKey(x => x.UserId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        modelBuilder.Entity<LessonNote>()
+            .HasOne<Lesson>()
+            .WithMany()
+            .HasForeignKey(x => x.LessonId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        modelBuilder.Entity<CommunityChatMember>()
+            .HasOne<User>()
+            .WithMany()
+            .HasForeignKey(x => x.UserId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        modelBuilder.Entity<CommunityChatMessage>()
+            .HasOne<User>()
+            .WithMany()
+            .HasForeignKey(x => x.UserId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        modelBuilder.Entity<CommunityChatMessage>()
+            .HasOne<User>()
+            .WithMany()
+            .HasForeignKey(x => x.RemovedByUserId)
+            .OnDelete(DeleteBehavior.SetNull);
+
+        modelBuilder.Entity<CommunityChatReaction>()
             .HasOne<User>()
             .WithMany()
             .HasForeignKey(x => x.UserId)

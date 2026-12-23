@@ -313,7 +313,9 @@ public sealed partial class LearningService(
                                 l.DurationMinutes,
                                 l.OrderIndex,
                                 l.LessonType,
-                                l.ProblemId
+                                l.ProblemId,
+                                l.PassScorePercent,
+                                l.QuizQuestionCount
                             })
                             .ToList()
                     })
@@ -369,7 +371,9 @@ public sealed partial class LearningService(
                     completedLessonIds.Contains(l.Id),
                     lockedLessonIds.Contains(l.Id),
                     l.LessonType,
-                    l.ProblemId)).ToList()))
+                    l.ProblemId,
+                    l.PassScorePercent,
+                    l.QuizQuestionCount)).ToList()))
             .ToList();
 
         var totalLessons = chapters.Sum(ch => ch.Lessons.Count);
@@ -640,6 +644,8 @@ public sealed partial class LearningService(
                 l.LastEmbeddedAt,
                 l.LessonType,
                 l.ProblemId,
+                l.PassScorePercent,
+                l.QuizQuestionCount,
                 Chapter = new LessonChapterSummaryDto(l.Chapter.Id, l.Chapter.Title, l.Chapter.OrderIndex),
                 CourseId = l.Chapter.CourseId,
                 CourseCategoryId = l.Chapter.Course.CategoryId,
@@ -698,7 +704,9 @@ public sealed partial class LearningService(
                         l.DurationMinutes,
                         l.OrderIndex,
                         l.LessonType,
-                        l.ProblemId
+                        l.ProblemId,
+                        l.PassScorePercent,
+                        l.QuizQuestionCount
                     })
                     .ToList()
             })
@@ -761,7 +769,9 @@ public sealed partial class LearningService(
                     completedLessonIds.Contains(l.Id),
                     lockedLessonIds.Contains(l.Id),
                     l.LessonType,
-                    l.ProblemId)).ToList()))
+                    l.ProblemId,
+                    l.PassScorePercent,
+                    l.QuizQuestionCount)).ToList()))
             .ToList();
 
         var currentIndex = orderedLessonIds.IndexOf(lessonId);
@@ -786,7 +796,9 @@ public sealed partial class LearningService(
                 lessonInfo.EmbeddingStatus,
                 lessonInfo.LastEmbeddedAt,
                 lessonInfo.LessonType,
-                lessonInfo.ProblemId),
+                lessonInfo.ProblemId,
+                lessonInfo.PassScorePercent,
+                lessonInfo.QuizQuestionCount),
             lessonInfo.Chapter,
             new LessonCourseSummaryDto(
                 lessonInfo.CourseId,
@@ -909,6 +921,7 @@ public sealed partial class LearningService(
                 l.Id,
                 l.IsPublished,
                 l.DurationMinutes,
+                l.LessonType,
                 CourseId = l.Chapter.CourseId,
                 CourseTitle = l.Chapter.Course.Title,
                 CourseIsPublished = l.Chapter.Course.IsPublished
@@ -955,6 +968,14 @@ public sealed partial class LearningService(
 
         if (!isAdmin && request.IsCompleted)
         {
+            if (string.Equals(lessonInfo.LessonType, "Quiz", StringComparison.OrdinalIgnoreCase))
+            {
+                throw new AppException(
+                    "Bài học dạng Quiz chỉ được hoàn thành khi bạn nộp bài đạt ngưỡng điểm yêu cầu.",
+                    400,
+                    "QUIZ_COMPLETION_REQUIRED");
+            }
+
             var completedSetForCheck = new HashSet<Guid>(otherCompletedIds);
             if (progress?.IsCompleted == true)
             {
@@ -1247,7 +1268,7 @@ public sealed partial class LearningService(
         return cache.SetAsync(GetStudySessionKey(userId, lessonId), serialized, StudySessionTtl);
     }
 
-    private static HashSet<Guid> ComputeLockedLessonIds(
+    internal static HashSet<Guid> ComputeLockedLessonIds(
         IEnumerable<Guid> orderedLessonIds,
         HashSet<Guid> completedLessonIds,
         bool bypassLock)

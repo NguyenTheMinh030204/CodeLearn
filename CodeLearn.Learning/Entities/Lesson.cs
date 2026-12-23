@@ -14,6 +14,8 @@ public sealed class Lesson : BaseEntity, IAuditableEntity
     public int OrderIndex { get; set; }
     public string LessonType { get; set; } = "Theory";
     public Guid? ProblemId { get; set; }
+    public int PassScorePercent { get; set; } = 80;
+    public int? QuizQuestionCount { get; set; }
     public bool IsPublished { get; set; } = true;
     public string EmbeddingStatus { get; set; } = "Pending";
     public DateTimeOffset? LastEmbeddedAt { get; set; }
@@ -23,4 +25,6 @@ public sealed class Lesson : BaseEntity, IAuditableEntity
     public Chapter Chapter { get; set; } = null!;
     public ICollection<LearningResource> LearningResources { get; set; } = [];
     public ICollection<LessonProgress> LessonProgresses { get; set; } = [];
+    public ICollection<QuizQuestion> QuizQuestions { get; set; } = [];
+    public ICollection<QuizAttempt> QuizAttempts { get; set; } = [];
 }

@@ -15,6 +15,8 @@ public static class LearningModuleExtensions
         services.AddScoped<ILearningDbContext>(sp => sp.GetRequiredService<CodeLearnDbContext>());
         services.AddScoped<ILearningService, LearningService>();
         services.AddScoped<IAdminLearningService, AdminLearningService>();
+        services.AddScoped<IQuizService, QuizService>();
+        services.AddScoped<IAdminQuizService, AdminQuizService>();
         services.AddScoped<IRoadmapService, RoadmapService>();
 
         services.AddHttpClient<IYouTubeStatsClient, YouTubeStatsClient>(client =>
@@ -33,6 +35,8 @@ public static class LearningModuleExtensions
     {
         app.MapLearningClientEndpoints();
         app.MapAdminLearningEndpoints();
+        app.MapQuizClientEndpoints();
+        app.MapAdminQuizEndpoints();
         app.MapRoadmapClientEndpoints();
         app.MapAdminRoadmapEndpoints();
         return app;

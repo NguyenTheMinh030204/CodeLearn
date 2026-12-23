@@ -87,7 +87,9 @@ public sealed record AdminLessonDto(
     DateTimeOffset CreatedAt,
     DateTimeOffset UpdatedAt,
     string LessonType = "Theory",
-    Guid? ProblemId = null);
+    Guid? ProblemId = null,
+    int PassScorePercent = 80,
+    int? QuizQuestionCount = null);
 
 public sealed record UpsertLessonRequest(
     Guid ChapterId,
@@ -100,7 +102,9 @@ public sealed record UpsertLessonRequest(
     bool IsPublished,
     string LessonType = "Theory",
     Guid? ProblemId = null,
-    Guid? InsertAfterLessonId = null);
+    Guid? InsertAfterLessonId = null,
+    int PassScorePercent = 80,
+    int? QuizQuestionCount = null);
 
 public sealed record LessonEmbedResponse(
     Guid LessonId,

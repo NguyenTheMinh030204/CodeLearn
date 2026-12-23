@@ -11,7 +11,8 @@ public sealed class LessonConfiguration : IEntityTypeConfiguration<Lesson>
         builder.ToTable("lessons", t =>
         {
             t.HasCheckConstraint("ck_lessons_embedding_status", "embedding_status IN ('Pending', 'Synced', 'Failed')");
-            t.HasCheckConstraint("ck_lessons_type", "lesson_type IN ('Theory', 'Practice')");
+            t.HasCheckConstraint("ck_lessons_type", "lesson_type IN ('Theory', 'Practice', 'Quiz')");
+            t.HasCheckConstraint("ck_lessons_pass_score_percent", "pass_score_percent BETWEEN 50 AND 100");
         });
 
         builder.HasKey(x => x.Id);
@@ -26,6 +27,8 @@ public sealed class LessonConfiguration : IEntityTypeConfiguration<Lesson>
         builder.Property(x => x.OrderIndex).HasColumnName("order_index").IsRequired();
         builder.Property(x => x.LessonType).HasColumnName("lesson_type").HasMaxLength(20).HasDefaultValue("Theory").IsRequired();
         builder.Property(x => x.ProblemId).HasColumnName("problem_id");
+        builder.Property(x => x.PassScorePercent).HasColumnName("pass_score_percent").HasDefaultValue(80).IsRequired();
+        builder.Property(x => x.QuizQuestionCount).HasColumnName("quiz_question_count");
         builder.Property(x => x.IsPublished).HasColumnName("is_published").HasDefaultValue(true).IsRequired();
         builder.Property(x => x.EmbeddingStatus).HasColumnName("embedding_status").HasMaxLength(20).HasDefaultValue("Pending").IsRequired();
         builder.Property(x => x.LastEmbeddedAt).HasColumnName("last_embedded_at");

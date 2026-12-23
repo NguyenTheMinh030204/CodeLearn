@@ -12,6 +12,9 @@ public interface ILearningDbContext
     DbSet<Course> Courses { get; }
     DbSet<Chapter> Chapters { get; }
     DbSet<Lesson> Lessons { get; }
+    DbSet<QuizQuestion> QuizQuestions { get; }
+    DbSet<QuizOption> QuizOptions { get; }
+    DbSet<QuizAttempt> QuizAttempts { get; }
     DbSet<LearningResource> LearningResources { get; }
     DbSet<Enrollment> Enrollments { get; }
     DbSet<LessonProgress> LessonProgresses { get; }
