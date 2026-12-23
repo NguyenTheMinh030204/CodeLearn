@@ -22,6 +22,11 @@ public sealed class JudgeQueueService(
     ILogger<JudgeQueueService> logger) : BackgroundService, IJudgeSubmissionQueue
 {
     private const int QueueCapacity = 2000;
+    private const int MaxJudge0RetryCount = 3;
+    private static readonly TimeSpan WatchdogInterval = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan PendingRecoveryAge = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan RunningStaleAge = TimeSpan.FromMinutes(3);
+    private static readonly TimeSpan MaxSubmissionAge = TimeSpan.FromMinutes(10);
     private const string GenericSystemErrorMessage = "Hệ thống chấm bài gặp sự cố tạm thời. Vui lòng thử lại sau.";
 
     private readonly Channel<Guid> _channel = Channel.CreateBounded<Guid>(
@@ -58,9 +63,94 @@ public sealed class JudgeQueueService(
         var workerCount = Math.Clamp(options.Value.MaxConcurrentWorkers, 1, 16);
         var workers = Enumerable.Range(0, workerCount)
             .Select(_ => RunWorkerAsync(stoppingToken))
-            .ToArray();
+            .ToList();
+        workers.Add(RunRecoveryWatchdogAsync(stoppingToken));
 
         await Task.WhenAll(workers);
+    }
+
+    private async Task RunRecoveryWatchdogAsync(CancellationToken stoppingToken)
+    {
+        using var timer = new PeriodicTimer(WatchdogInterval);
+        while (await timer.WaitForNextTickAsync(stoppingToken))
+        {
+            try
+            {
+                await SweepStuckSubmissionsAsync(stoppingToken);
+            }
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+            {
+                break;
+            }
+            catch (Exception ex)
+            {
+                logger.LogWarning(ex, "Lỗi trong watchdog phục hồi bài nộp kẹt.");
+            }
+        }
+    }
+
+    private async Task SweepStuckSubmissionsAsync(CancellationToken ct)
+    {
+        using var scope = scopeFactory.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<IJudgeDbContext>();
+
+        var now = DateTimeOffset.UtcNow;
+        var pendingCutoff = now - PendingRecoveryAge;
+        var runningCutoff = now - RunningStaleAge;
+        var maxAgeCutoff = now - MaxSubmissionAge;
+
+        var stuck = await db.Submissions
+            .Where(s =>
+                (s.Status == "Pending" && s.SubmittedAt <= pendingCutoff) ||
+                (s.Status == "Running" && s.SubmittedAt <= runningCutoff))
+            .OrderBy(s => s.SubmittedAt)
+            .Take(50)
+            .ToListAsync(ct);
+
+        if (stuck.Count == 0)
+        {
+            return;
+        }
+
+        var toEnqueue = new List<Guid>();
+        var toFail = new List<Guid>();
+
+        foreach (var sub in stuck)
+        {
+            if (sub.SubmittedAt <= maxAgeCutoff)
+            {
+                toFail.Add(sub.Id);
+                continue;
+            }
+
+            if (_enqueuedIds.ContainsKey(sub.Id))
+            {
+                continue;
+            }
+
+            if (sub.Status == "Running")
+            {
+                sub.Status = "Pending";
+            }
+
+            toEnqueue.Add(sub.Id);
+        }
+
+        if (toEnqueue.Count > 0)
+        {
+            await db.SaveChangesAsync(ct);
+            foreach (var id in toEnqueue)
+            {
+                await EnqueueAsync(id, ct);
+            }
+
+            logger.LogInformation("Watchdog đã đẩy lại {Count} bài nộp bị kẹt vào hàng đợi.", toEnqueue.Count);
+        }
+
+        foreach (var failId in toFail)
+        {
+            await MarkSystemErrorAsync(failId, "Quá thời gian chờ xử lý chấm bài. Vui lòng nộp lại.", ct);
+        }
     }
 
     private async Task RunWorkerAsync(CancellationToken stoppingToken)
@@ -156,6 +246,38 @@ public sealed class JudgeQueueService(
         }
     }
 
+    private async Task<Judge0ExecutionResult> ExecuteWithRetryAsync(
+        IJudge0Client judge0,
+        Judge0ExecutionRequest request,
+        Guid submissionId,
+        Guid testCaseId,
+        CancellationToken ct)
+    {
+        for (var attempt = 0; ; attempt++)
+        {
+            try
+            {
+                return await judge0.ExecuteAsync(request, ct);
+            }
+            catch (Exception ex) when (
+                attempt < MaxJudge0RetryCount &&
+                !(ex is OperationCanceledException && ct.IsCancellationRequested) &&
+                (ex is HttpRequestException || ex is TimeoutException || ex is TaskCanceledException))
+            {
+                var delaySeconds = Math.Pow(2, attempt + 1);
+                logger.LogWarning(
+                    ex,
+                    "Judge0 lỗi tạm thời (lần thử {Attempt}/{MaxRetries}) cho bài {SubmissionId}, test {TestCaseId}. Thử lại sau {Delay}s.",
+                    attempt + 1,
+                    MaxJudge0RetryCount,
+                    submissionId,
+                    testCaseId,
+                    delaySeconds);
+                await Task.Delay(TimeSpan.FromSeconds(delaySeconds), ct);
+            }
+        }
+    }
+
     private async Task ProcessSubmissionAsync(Guid submissionId, CancellationToken ct)
     {
         using var scope = scopeFactory.CreateScope();
@@ -219,7 +341,8 @@ public sealed class JudgeQueueService(
             Judge0ExecutionResult execResult;
             try
             {
-                execResult = await judge0.ExecuteAsync(
+                execResult = await ExecuteWithRetryAsync(
+                    judge0,
                     new Judge0ExecutionRequest(
                         submission.Language.Judge0LanguageId,
                         effectiveSource,
@@ -227,6 +350,8 @@ public sealed class JudgeQueueService(
                         tc.ExpectedOutput,
                         submission.Problem.TimeLimitMs,
                         submission.Problem.MemoryLimitKb),
+                    submissionId,
+                    tc.Id,
                     ct);
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -235,7 +360,7 @@ public sealed class JudgeQueueService(
             }
             catch (Exception ex)
             {
-                logger.LogWarning(ex, "Lỗi gọi Judge0 khi chấm bài {SubmissionId}, test case {TestCaseId}.", submissionId, tc.Id);
+                logger.LogWarning(ex, "Lỗi gọi Judge0 sau {MaxRetries} lần thử lại cho bài {SubmissionId}, test case {TestCaseId}.", MaxJudge0RetryCount, submissionId, tc.Id);
                 execResult = new Judge0ExecutionResult(
                     null,
                     "System Error",

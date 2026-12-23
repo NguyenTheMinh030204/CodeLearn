@@ -22,6 +22,7 @@ public sealed class JudgeService(
     private const int MaxCustomInputLength = 64 * 1024;
     private static readonly TimeSpan ActiveLanguagesCacheTtl = TimeSpan.FromHours(2);
     private static readonly TimeSpan SubmitLockTtl = TimeSpan.FromSeconds(2);
+    private static readonly TimeSpan SubmitIdempotencyTtl = TimeSpan.FromMinutes(10);
 
     public async Task<IReadOnlyList<ProgrammingLanguageDto>> GetActiveLanguagesAsync(CancellationToken ct = default)
     {
@@ -475,8 +476,30 @@ public sealed class JudgeService(
     public async Task<SubmitCodeResponseDto> SubmitCodeAsync(
         Guid userId,
         SubmitCodeRequest request,
+        string? idempotencyKey = null,
         CancellationToken ct = default)
     {
+        var normalizedKey = string.IsNullOrWhiteSpace(idempotencyKey)
+            ? null
+            : idempotencyKey.Trim();
+        if (normalizedKey is { Length: > 128 })
+        {
+            normalizedKey = normalizedKey[..128];
+        }
+
+        if (normalizedKey is not null)
+        {
+            var cachedRaw = await cache.GetAsync(RedisCacheKeys.SubmitIdempotency(userId, normalizedKey));
+            if (!string.IsNullOrEmpty(cachedRaw))
+            {
+                var cachedResponse = JsonSerializer.Deserialize<SubmitCodeResponseDto>(cachedRaw);
+                if (cachedResponse is not null)
+                {
+                    return cachedResponse;
+                }
+            }
+        }
+
         if (string.IsNullOrWhiteSpace(request.SourceCode))
         {
             throw new AppException("Vui lòng nhập mã nguồn trước khi nộp bài.", 400, "VALIDATION_ERROR");
@@ -568,13 +591,30 @@ public sealed class JudgeService(
             await db.SaveChangesAsync(ct);
         }
 
-        await submissionQueue.EnqueueAsync(submission.Id, ct);
+        try
+        {
+            await submissionQueue.EnqueueAsync(submission.Id, ct);
+        }
+        catch
+        {
+            // Bài nộp đã lưu DB ở trạng thái Pending; watchdog sẽ tự động đẩy lại vào hàng đợi.
+        }
 
-        return new SubmitCodeResponseDto(
+        var response = new SubmitCodeResponseDto(
             submission.Id,
             submission.Code,
             submission.Status,
             submission.SubmittedAt);
+
+        if (normalizedKey is not null)
+        {
+            await cache.SetAsync(
+                RedisCacheKeys.SubmitIdempotency(userId, normalizedKey),
+                JsonSerializer.Serialize(response),
+                SubmitIdempotencyTtl);
+        }
+
+        return response;
     }
 
     public async Task<PaginatedResult<SubmissionListItemDto>> GetSubmissionsAsync(

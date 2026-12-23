@@ -30,6 +30,7 @@ public interface IJudgeService
     Task<SubmitCodeResponseDto> SubmitCodeAsync(
         Guid userId,
         SubmitCodeRequest request,
+        string? idempotencyKey = null,
         CancellationToken ct = default);
 
     Task<PaginatedResult<SubmissionListItemDto>> GetSubmissionsAsync(

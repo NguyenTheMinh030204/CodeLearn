@@ -13,4 +13,5 @@ public static class RedisCacheKeys
 
     public static string ContestStandings(Guid contestId) => $"contest:standings:{contestId:N}";
     public static string SubmitLock(Guid userId, Guid problemId) => $"lock:submit:{userId:N}:{problemId:N}";
+    public static string SubmitIdempotency(Guid userId, string key) => $"idempotency:submit:{userId:N}:{key}";
 }

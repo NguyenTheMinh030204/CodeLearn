@@ -69,17 +69,20 @@ public static class JudgeEndpoints
 
         judge.MapPost("/submit", async (
             SubmitCodeRequest req,
+            HttpContext httpContext,
             ClaimsPrincipal user,
             IJudgeService judgeService,
             CancellationToken ct) =>
         {
-            var result = await judgeService.SubmitCodeAsync(GetRequiredUserId(user), req, ct);
+            var idempotencyKey = httpContext.Request.Headers["Idempotency-Key"].FirstOrDefault();
+            var result = await judgeService.SubmitCodeAsync(GetRequiredUserId(user), req, idempotencyKey, ct);
             return Results.Accepted($"/api/v1/submissions/{result.SubmissionId}", result);
         })
         .RequireRateLimiting("judge-submit")
         .Produces<SubmitCodeResponseDto>(StatusCodes.Status202Accepted)
         .ProducesProblem(StatusCodes.Status400BadRequest)
         .ProducesProblem(StatusCodes.Status404NotFound)
+        .ProducesProblem(StatusCodes.Status409Conflict)
         .ProducesProblem(StatusCodes.Status429TooManyRequests);
 
         var submissions = app.MapGroup("/api/v1/submissions")
