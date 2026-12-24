@@ -27,7 +27,9 @@ public sealed record ContestSummaryDto(
     bool IsRegistered,
     DateTimeOffset CreatedAt,
     DateTimeOffset UpdatedAt,
-    IReadOnlyList<ContestProblemItemDto> Problems);
+    IReadOnlyList<ContestProblemItemDto> Problems,
+    bool RequireProctoring = false,
+    int MaxViolations = 3);
 
 public sealed record ContestStandingProblemCellDto(
     Guid ProblemId,
@@ -68,7 +70,9 @@ public sealed record UpsertContestRequest(
     DateTimeOffset EndAt,
     int PenaltyMinutes,
     bool IsPublished,
-    IReadOnlyList<UpsertContestProblemInput> Problems);
+    IReadOnlyList<UpsertContestProblemInput> Problems,
+    bool RequireProctoring = false,
+    int MaxViolations = 3);
 
 public sealed record AdminContestParticipantDto(
     Guid UserId,
@@ -81,3 +85,45 @@ public sealed record AdminContestParticipantDto(
     int TotalPenalty,
     int SubmissionCount,
     DateTimeOffset? LastSubmittedAt);
+
+public sealed record ContestProctoringStatusDto(
+    bool RequireProctoring,
+    int MaxViolations,
+    int ViolationCount,
+    bool IsLocked,
+    string? LockReason);
+
+public sealed record ReportContestViolationRequest(
+    string ViolationType,
+    string? Details = null);
+
+public sealed record AdminContestViolationLogDto(
+    Guid Id,
+    string ViolationType,
+    string? Details,
+    DateTimeOffset CreatedAt);
+
+public sealed record AdminContestProctoringParticipantDto(
+    Guid UserId,
+    string FullName,
+    string Email,
+    int ViolationCount,
+    bool IsLocked,
+    DateTimeOffset? LockedAt,
+    string? LockReason,
+    string? LastViolationType,
+    DateTimeOffset? LastViolationAt);
+
+public sealed record AdminContestProctoringDto(
+    Guid ContestId,
+    bool RequireProctoring,
+    int MaxViolations,
+    int TotalParticipants,
+    int TotalViolations,
+    int WarnedParticipants,
+    int LockedParticipants,
+    IReadOnlyList<AdminContestProctoringParticipantDto> Participants);
+
+public sealed record UnlockContestParticipantRequest(bool ResetViolationCount = true);
+
+public sealed record LockContestParticipantRequest(string? Reason = null);

@@ -12,6 +12,7 @@ public sealed class ContestConfiguration : IEntityTypeConfiguration<Contest>
         {
             t.HasCheckConstraint("ck_contests_time_range", "\"EndAt\" > \"StartAt\"");
             t.HasCheckConstraint("ck_contests_penalty_non_negative", "\"PenaltyMinutes\" >= 0");
+            t.HasCheckConstraint("ck_contests_max_violations_positive", "\"MaxViolations\" >= 1");
         });
 
         builder.HasKey(x => x.Id);
@@ -32,6 +33,12 @@ public sealed class ContestConfiguration : IEntityTypeConfiguration<Contest>
 
         builder.Property(x => x.IsPublished)
             .HasDefaultValue(true);
+
+        builder.Property(x => x.RequireProctoring)
+            .HasDefaultValue(false);
+
+        builder.Property(x => x.MaxViolations)
+            .HasDefaultValue(3);
 
         builder.HasIndex(x => x.Code).IsUnique();
         builder.HasIndex(x => new { x.IsPublished, x.StartAt, x.EndAt });
@@ -76,9 +83,21 @@ public sealed class ContestParticipantConfiguration : IEntityTypeConfiguration<C
 {
     public void Configure(EntityTypeBuilder<ContestParticipant> builder)
     {
-        builder.ToTable("contest_participants");
+        builder.ToTable("contest_participants", t =>
+        {
+            t.HasCheckConstraint("ck_contest_participants_violations_non_negative", "\"ViolationCount\" >= 0");
+        });
 
         builder.HasKey(x => new { x.ContestId, x.UserId });
+
+        builder.Property(x => x.ViolationCount)
+            .HasDefaultValue(0);
+
+        builder.Property(x => x.IsLocked)
+            .HasDefaultValue(false);
+
+        builder.Property(x => x.LockReason)
+            .HasMaxLength(500);
 
         builder.HasOne(x => x.Contest)
             .WithMany(c => c.Participants)
@@ -86,5 +105,29 @@ public sealed class ContestParticipantConfiguration : IEntityTypeConfiguration<C
             .OnDelete(DeleteBehavior.Cascade);
 
         builder.HasIndex(x => x.UserId);
+    }
+}
+
+public sealed class ContestViolationLogConfiguration : IEntityTypeConfiguration<ContestViolationLog>
+{
+    public void Configure(EntityTypeBuilder<ContestViolationLog> builder)
+    {
+        builder.ToTable("contest_violation_logs");
+
+        builder.HasKey(x => x.Id);
+
+        builder.Property(x => x.ViolationType)
+            .IsRequired()
+            .HasMaxLength(50);
+
+        builder.Property(x => x.Details)
+            .HasMaxLength(500);
+
+        builder.HasOne(x => x.Contest)
+            .WithMany()
+            .HasForeignKey(x => x.ContestId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        builder.HasIndex(x => new { x.ContestId, x.UserId, x.CreatedAt });
     }
 }

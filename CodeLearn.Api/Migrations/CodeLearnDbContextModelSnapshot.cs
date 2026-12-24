@@ -831,10 +831,20 @@ namespace CodeLearn.Api.Migrations
                         .HasColumnType("boolean")
                         .HasDefaultValue(true);
 
+                    b.Property<int>("MaxViolations")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(3);
+
                     b.Property<int>("PenaltyMinutes")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("integer")
                         .HasDefaultValue(20);
+
+                    b.Property<bool>("RequireProctoring")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(false);
 
                     b.Property<DateTimeOffset>("StartAt")
                         .HasColumnType("timestamp with time zone");
@@ -864,6 +874,8 @@ namespace CodeLearn.Api.Migrations
 
                     b.ToTable("contests", null, t =>
                         {
+                            t.HasCheckConstraint("ck_contests_max_violations_positive", "\"MaxViolations\" >= 1");
+
                             t.HasCheckConstraint("ck_contests_penalty_non_negative", "\"PenaltyMinutes\" >= 0");
 
                             t.HasCheckConstraint("ck_contests_time_range", "\"EndAt\" > \"StartAt\"");
@@ -878,14 +890,40 @@ namespace CodeLearn.Api.Migrations
                     b.Property<Guid>("UserId")
                         .HasColumnType("uuid");
 
+                    b.Property<bool>("IsLocked")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(false);
+
+                    b.Property<string>("LockReason")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)");
+
+                    b.Property<DateTimeOffset?>("LockedAt")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<DateTimeOffset>("RegisteredAt")
                         .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset?>("UnlockedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("UnlockedBy")
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("ViolationCount")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(0);
 
                     b.HasKey("ContestId", "UserId");
 
                     b.HasIndex("UserId");
 
-                    b.ToTable("contest_participants", (string)null);
+                    b.ToTable("contest_participants", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_contest_participants_violations_non_negative", "\"ViolationCount\" >= 0");
+                        });
                 });
 
             modelBuilder.Entity("CodeLearn.Judge.Entities.ContestProblem", b =>
@@ -923,6 +961,37 @@ namespace CodeLearn.Api.Migrations
                         {
                             t.HasCheckConstraint("ck_contest_problems_points_non_negative", "\"Points\" >= 0");
                         });
+                });
+
+            modelBuilder.Entity("CodeLearn.Judge.Entities.ContestViolationLog", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("ContestId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Details")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)");
+
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("ViolationType")
+                        .IsRequired()
+                        .HasMaxLength(50)
+                        .HasColumnType("character varying(50)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ContestId", "UserId", "CreatedAt");
+
+                    b.ToTable("contest_violation_logs", (string)null);
                 });
 
             modelBuilder.Entity("CodeLearn.Judge.Entities.Problem", b =>
@@ -2433,6 +2502,17 @@ namespace CodeLearn.Api.Migrations
                     b.Navigation("Contest");
 
                     b.Navigation("Problem");
+                });
+
+            modelBuilder.Entity("CodeLearn.Judge.Entities.ContestViolationLog", b =>
+                {
+                    b.HasOne("CodeLearn.Judge.Entities.Contest", "Contest")
+                        .WithMany()
+                        .HasForeignKey("ContestId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Contest");
                 });
 
             modelBuilder.Entity("CodeLearn.Judge.Entities.Problem", b =>

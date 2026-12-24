@@ -54,6 +54,7 @@ public sealed partial class CodeLearnDbContext(DbContextOptions<CodeLearnDbConte
     public DbSet<Contest> Contests => Set<Contest>();
     public DbSet<ContestProblem> ContestProblems => Set<ContestProblem>();
     public DbSet<ContestParticipant> ContestParticipants => Set<ContestParticipant>();
+    public DbSet<ContestViolationLog> ContestViolationLogs => Set<ContestViolationLog>();
 
     // Module AI
     public DbSet<LessonEmbedding> LessonEmbeddings => Set<LessonEmbedding>();

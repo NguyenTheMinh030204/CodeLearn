@@ -11,6 +11,8 @@ public sealed class Contest : BaseEntity, IAuditableEntity
     public DateTimeOffset EndAt { get; set; }
     public int PenaltyMinutes { get; set; } = 20;
     public bool IsPublished { get; set; } = true;
+    public bool RequireProctoring { get; set; }
+    public int MaxViolations { get; set; } = 3;
     public Guid? CreatedBy { get; set; }
     public DateTimeOffset CreatedAt { get; set; }
     public DateTimeOffset UpdatedAt { get; set; }

@@ -300,6 +300,8 @@ public sealed class ContestService(
             EndAt = request.EndAt.ToUniversalTime(),
             PenaltyMinutes = penaltyMinutes,
             IsPublished = request.IsPublished,
+            RequireProctoring = request.RequireProctoring,
+            MaxViolations = Math.Clamp(request.MaxViolations, 1, 20),
             CreatedBy = adminUserId
         };
 
@@ -378,6 +380,8 @@ public sealed class ContestService(
             contest.Description = description;
             contest.EndAt = requestedEndAt;
             contest.IsPublished = request.IsPublished;
+            contest.RequireProctoring = request.RequireProctoring;
+            contest.MaxViolations = Math.Clamp(request.MaxViolations, 1, 20);
             await db.SaveChangesAsync(ct);
             await cache.DeleteAsync(RedisCacheKeys.PublishedContests);
             await cache.DeleteAsync(RedisCacheKeys.ContestStandings(contestId));
@@ -394,6 +398,8 @@ public sealed class ContestService(
         contest.EndAt = requestedEndAt;
         contest.PenaltyMinutes = penaltyMinutes;
         contest.IsPublished = request.IsPublished;
+        contest.RequireProctoring = request.RequireProctoring;
+        contest.MaxViolations = Math.Clamp(request.MaxViolations, 1, 20);
 
         await db.ContestProblems
             .Where(cp => cp.ContestId == contestId)
@@ -731,7 +737,9 @@ public sealed class ContestService(
         DateTimeOffset CreatedAt,
         DateTimeOffset UpdatedAt,
         int ParticipantCount,
-        List<CachedContestProblemRow> Problems);
+        List<CachedContestProblemRow> Problems,
+        bool RequireProctoring = false,
+        int MaxViolations = 3);
 
     private async Task<IReadOnlyList<ContestSummaryDto>> LoadContestsAsync(
         bool publishedOnly,
@@ -789,7 +797,9 @@ public sealed class ContestService(
                             cp.Problem.Code,
                             cp.Problem.Title,
                             cp.Problem.Difficulty))
-                        .ToList()))
+                        .ToList(),
+                    c.RequireProctoring,
+                    c.MaxViolations))
                 .ToListAsync(ct);
 
             if (canUsePublishedCache)
@@ -884,7 +894,9 @@ public sealed class ContestService(
                 registeredContestIds.Contains(r.Id),
                 r.CreatedAt,
                 r.UpdatedAt,
-                problemDtos);
+                problemDtos,
+                r.RequireProctoring,
+                r.MaxViolations);
         }).ToList();
     }
 
@@ -962,6 +974,243 @@ public sealed class ContestService(
         }
 
         return ranked;
+    }
+
+    private static readonly HashSet<string> ValidViolationTypes = new(StringComparer.Ordinal)
+    {
+        "ExitFullscreen",
+        "TabSwitch",
+        "WindowBlur"
+    };
+
+    public async Task<ContestProctoringStatusDto> GetProctoringStatusAsync(
+        Guid contestId,
+        Guid userId,
+        CancellationToken ct = default)
+    {
+        var contest = await db.Contests
+            .AsNoTracking()
+            .Where(c => c.Id == contestId && c.IsPublished)
+            .Select(c => new { c.Id, c.RequireProctoring, c.MaxViolations })
+            .FirstOrDefaultAsync(ct)
+            ?? throw new NotFoundException("Không tìm thấy kỳ thi.", "CONTEST_NOT_FOUND");
+
+        var participant = await db.ContestParticipants
+            .AsNoTracking()
+            .Where(p => p.ContestId == contestId && p.UserId == userId)
+            .Select(p => new { p.ViolationCount, p.IsLocked, p.LockReason })
+            .FirstOrDefaultAsync(ct)
+            ?? throw new ForbiddenException("Bạn chưa đăng ký tham gia kỳ thi này.", "CONTEST_NOT_REGISTERED");
+
+        return new ContestProctoringStatusDto(
+            contest.RequireProctoring,
+            contest.MaxViolations,
+            participant.ViolationCount,
+            participant.IsLocked,
+            participant.LockReason);
+    }
+
+    public async Task<ContestProctoringStatusDto> ReportViolationAsync(
+        Guid contestId,
+        Guid userId,
+        ReportContestViolationRequest request,
+        CancellationToken ct = default)
+    {
+        var violationType = request.ViolationType?.Trim() ?? string.Empty;
+        if (!ValidViolationTypes.Contains(violationType))
+        {
+            throw new AppException("Loại vi phạm không hợp lệ.", 400, "VALIDATION_ERROR");
+        }
+
+        var contest = await db.Contests
+            .AsNoTracking()
+            .Where(c => c.Id == contestId && c.IsPublished)
+            .Select(c => new { c.Id, c.StartAt, c.EndAt, c.RequireProctoring, c.MaxViolations })
+            .FirstOrDefaultAsync(ct)
+            ?? throw new NotFoundException("Không tìm thấy kỳ thi.", "CONTEST_NOT_FOUND");
+
+        var participant = await db.ContestParticipants
+            .FirstOrDefaultAsync(p => p.ContestId == contestId && p.UserId == userId, ct)
+            ?? throw new ForbiddenException("Bạn chưa đăng ký tham gia kỳ thi này.", "CONTEST_NOT_REGISTERED");
+
+        var now = DateTimeOffset.UtcNow;
+        if (!contest.RequireProctoring || now < contest.StartAt || now > contest.EndAt || participant.IsLocked)
+        {
+            return new ContestProctoringStatusDto(
+                contest.RequireProctoring,
+                contest.MaxViolations,
+                participant.ViolationCount,
+                participant.IsLocked,
+                participant.LockReason);
+        }
+
+        var details = string.IsNullOrWhiteSpace(request.Details)
+            ? null
+            : request.Details.Trim()[..Math.Min(500, request.Details.Trim().Length)];
+
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
+
+        db.ContestViolationLogs.Add(new ContestViolationLog
+        {
+            Id = Guid.NewGuid(),
+            ContestId = contestId,
+            UserId = userId,
+            ViolationType = violationType,
+            Details = details,
+            CreatedAt = now
+        });
+
+        participant.ViolationCount += 1;
+        if (participant.ViolationCount >= contest.MaxViolations)
+        {
+            participant.IsLocked = true;
+            participant.LockedAt = now;
+            participant.LockReason = $"Vượt quá giới hạn vi phạm quy chế kỳ thi ({participant.ViolationCount}/{contest.MaxViolations}).";
+        }
+
+        await db.SaveChangesAsync(ct);
+        await tx.CommitAsync(ct);
+
+        return new ContestProctoringStatusDto(
+            contest.RequireProctoring,
+            contest.MaxViolations,
+            participant.ViolationCount,
+            participant.IsLocked,
+            participant.LockReason);
+    }
+
+    public async Task<AdminContestProctoringDto> GetAdminProctoringAsync(
+        Guid contestId,
+        CancellationToken ct = default)
+    {
+        var contest = await db.Contests
+            .AsNoTracking()
+            .Where(c => c.Id == contestId)
+            .Select(c => new { c.Id, c.RequireProctoring, c.MaxViolations })
+            .FirstOrDefaultAsync(ct)
+            ?? throw new NotFoundException("Không tìm thấy kỳ thi.", "CONTEST_NOT_FOUND");
+
+        var rawParticipants = await db.ContestParticipants
+            .AsNoTracking()
+            .Where(p => p.ContestId == contestId)
+            .Select(p => new
+            {
+                p.UserId,
+                p.ViolationCount,
+                p.IsLocked,
+                p.LockedAt,
+                p.LockReason
+            })
+            .ToListAsync(ct);
+
+        var userIds = rawParticipants.Select(p => p.UserId).Distinct().ToList();
+        var userMap = await db.GetUserSummariesAsync(userIds, ct);
+
+        var rawLogs = await db.ContestViolationLogs
+            .AsNoTracking()
+            .Where(l => l.ContestId == contestId)
+            .OrderByDescending(l => l.CreatedAt)
+            .Select(l => new { l.UserId, l.ViolationType, l.CreatedAt })
+            .ToListAsync(ct);
+
+        var lastLogByUser = rawLogs
+            .GroupBy(l => l.UserId)
+            .ToDictionary(g => g.Key, g => g.First());
+
+        var participants = rawParticipants
+            .Select(p =>
+            {
+                var user = userMap.GetValueOrDefault(p.UserId);
+                var hasLast = lastLogByUser.TryGetValue(p.UserId, out var lastLog);
+                return new AdminContestProctoringParticipantDto(
+                    p.UserId,
+                    user?.FullName ?? "Thí sinh",
+                    user?.Email ?? string.Empty,
+                    p.ViolationCount,
+                    p.IsLocked,
+                    p.LockedAt,
+                    p.LockReason,
+                    hasLast ? lastLog!.ViolationType : null,
+                    hasLast ? lastLog!.CreatedAt : null);
+            })
+            .OrderByDescending(p => p.IsLocked)
+            .ThenByDescending(p => p.ViolationCount)
+            .ThenBy(p => p.FullName, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        return new AdminContestProctoringDto(
+            contest.Id,
+            contest.RequireProctoring,
+            contest.MaxViolations,
+            participants.Count,
+            participants.Sum(p => p.ViolationCount),
+            participants.Count(p => p.ViolationCount > 0 && !p.IsLocked),
+            participants.Count(p => p.IsLocked),
+            participants);
+    }
+
+    public async Task<IReadOnlyList<AdminContestViolationLogDto>> GetAdminParticipantViolationsAsync(
+        Guid contestId,
+        Guid userId,
+        CancellationToken ct = default)
+    {
+        var exists = await db.ContestParticipants
+            .AsNoTracking()
+            .AnyAsync(p => p.ContestId == contestId && p.UserId == userId, ct);
+        if (!exists)
+        {
+            throw new NotFoundException("Không tìm thấy thí sinh trong kỳ thi.", "PARTICIPANT_NOT_FOUND");
+        }
+
+        return await db.ContestViolationLogs
+            .AsNoTracking()
+            .Where(l => l.ContestId == contestId && l.UserId == userId)
+            .OrderByDescending(l => l.CreatedAt)
+            .Select(l => new AdminContestViolationLogDto(l.Id, l.ViolationType, l.Details, l.CreatedAt))
+            .ToListAsync(ct);
+    }
+
+    public async Task UnlockParticipantAsync(
+        Guid contestId,
+        Guid userId,
+        Guid adminUserId,
+        bool resetViolationCount,
+        CancellationToken ct = default)
+    {
+        var participant = await db.ContestParticipants
+            .FirstOrDefaultAsync(p => p.ContestId == contestId && p.UserId == userId, ct)
+            ?? throw new NotFoundException("Không tìm thấy thí sinh trong kỳ thi.", "PARTICIPANT_NOT_FOUND");
+
+        participant.IsLocked = false;
+        participant.LockedAt = null;
+        participant.LockReason = null;
+        participant.UnlockedBy = adminUserId;
+        participant.UnlockedAt = DateTimeOffset.UtcNow;
+        if (resetViolationCount)
+        {
+            participant.ViolationCount = 0;
+        }
+
+        await db.SaveChangesAsync(ct);
+    }
+
+    public async Task LockParticipantAsync(
+        Guid contestId,
+        Guid userId,
+        string? reason,
+        CancellationToken ct = default)
+    {
+        var participant = await db.ContestParticipants
+            .FirstOrDefaultAsync(p => p.ContestId == contestId && p.UserId == userId, ct)
+            ?? throw new NotFoundException("Không tìm thấy thí sinh trong kỳ thi.", "PARTICIPANT_NOT_FOUND");
+
+        participant.IsLocked = true;
+        participant.LockedAt = DateTimeOffset.UtcNow;
+        participant.LockReason = string.IsNullOrWhiteSpace(reason)
+            ? "Bị khóa bởi quản trị viên kỳ thi."
+            : reason.Trim()[..Math.Min(500, reason.Trim().Length)];
+
+        await db.SaveChangesAsync(ct);
     }
 
     private static string IndexToLabel(int index)

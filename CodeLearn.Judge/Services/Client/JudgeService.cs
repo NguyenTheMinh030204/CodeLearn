@@ -544,12 +544,21 @@ public sealed class JudgeService(
                 throw new AppException("Kỳ thi đã kết thúc, không thể nộp bài thêm.", 400, "CONTEST_ENDED");
             }
 
-            var isParticipant = await db.ContestParticipants
+            var participant = await db.ContestParticipants
                 .AsNoTracking()
-                .AnyAsync(p => p.ContestId == contest.Id && p.UserId == userId, ct);
-            if (!isParticipant)
+                .Where(p => p.ContestId == contest.Id && p.UserId == userId)
+                .Select(p => new { p.IsLocked, p.LockReason })
+                .FirstOrDefaultAsync(ct);
+            if (participant is null)
             {
                 throw new ForbiddenException("Bạn cần đăng ký tham gia kỳ thi trước khi nộp bài.", "CONTEST_NOT_REGISTERED");
+            }
+
+            if (participant.IsLocked)
+            {
+                throw new ForbiddenException(
+                    participant.LockReason ?? "Bài thi của bạn đã bị khóa do vi phạm quy chế kỳ thi.",
+                    "CONTEST_PARTICIPANT_LOCKED");
             }
 
             var inContest = await db.ContestProblems
