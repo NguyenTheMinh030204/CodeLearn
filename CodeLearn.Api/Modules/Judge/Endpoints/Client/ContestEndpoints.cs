@@ -57,6 +57,32 @@ public static class ContestEndpoints
             .ProducesProblem(StatusCodes.Status401Unauthorized)
             .ProducesProblem(StatusCodes.Status404NotFound);
 
+        clientGroup.MapGet("/{id:guid}/proctoring-status", async (
+            ClaimsPrincipal user,
+            Guid id,
+            IContestService service,
+            CancellationToken ct) =>
+            Results.Ok(await service.GetProctoringStatusAsync(id, GetRequiredUserId(user), ct)))
+            .RequireAuthorization()
+            .Produces<ContestProctoringStatusDto>(StatusCodes.Status200OK)
+            .ProducesProblem(StatusCodes.Status401Unauthorized)
+            .ProducesProblem(StatusCodes.Status403Forbidden)
+            .ProducesProblem(StatusCodes.Status404NotFound);
+
+        clientGroup.MapPost("/{id:guid}/violations", async (
+            ClaimsPrincipal user,
+            Guid id,
+            ReportContestViolationRequest request,
+            IContestService service,
+            CancellationToken ct) =>
+            Results.Ok(await service.ReportViolationAsync(id, GetRequiredUserId(user), request, ct)))
+            .RequireAuthorization()
+            .Produces<ContestProctoringStatusDto>(StatusCodes.Status200OK)
+            .ProducesProblem(StatusCodes.Status400BadRequest)
+            .ProducesProblem(StatusCodes.Status401Unauthorized)
+            .ProducesProblem(StatusCodes.Status403Forbidden)
+            .ProducesProblem(StatusCodes.Status404NotFound);
+
         return app;
     }
 
