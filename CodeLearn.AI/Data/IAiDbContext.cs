@@ -15,7 +15,10 @@ public sealed record AiLessonContext(
     Guid CourseId,
     string CourseTitle,
     string Title,
-    string ContentMarkdown);
+    string ContentMarkdown,
+    bool IsCompleted = false,
+    Guid? RelatedProblemId = null,
+    string? RelatedProblemTitle = null);
 
 public sealed record AiProblemContext(
     Guid Id,
@@ -49,6 +52,44 @@ public sealed record AiCatalogCourseItem(
     string Level,
     string CategoryName);
 
+public sealed record AiEnrolledCourseSummary(
+    Guid CourseId,
+    string CourseTitle,
+    int CompletedLessons,
+    int TotalLessons);
+
+public sealed record AiRecentSubmissionSummary(
+    string ProblemCode,
+    string ProblemTitle,
+    string LanguageName,
+    string Status,
+    DateTimeOffset SubmittedAt);
+
+public sealed record AiLearnerProfile(
+    string FullName,
+    int SolvedEasy,
+    int SolvedMedium,
+    int SolvedHard,
+    IReadOnlyList<AiEnrolledCourseSummary> EnrolledCourses,
+    IReadOnlyList<AiRecentSubmissionSummary> RecentSubmissions);
+
+public sealed record AiRoadmapCourseItem(
+    Guid CourseId,
+    string CourseTitle,
+    string Level);
+
+public sealed record AiRoadmapItem(
+    Guid Id,
+    string Title,
+    string? Description,
+    IReadOnlyList<AiRoadmapCourseItem> Courses);
+
+public sealed record AiPracticeProblemSuggestion(
+    Guid Id,
+    string Title,
+    string Difficulty,
+    string CategoryName);
+
 public interface IAiDbContext
 {
     DbSet<AiConversation> AiConversations { get; }
@@ -68,6 +109,10 @@ public interface IAiDbContext
         int topK,
         CancellationToken ct = default);
     Task<IReadOnlyList<AiCatalogCourseItem>> GetPublishedCoursesForAiAsync(CancellationToken ct = default);
+    Task<AiLearnerProfile?> GetAiLearnerProfileAsync(Guid userId, CancellationToken ct = default);
+    Task<IReadOnlyList<AiRoadmapItem>> GetPublishedRoadmapsForAiAsync(CancellationToken ct = default);
+    Task<AiSubmissionContext?> GetLatestSubmissionForProblemAsync(Guid problemId, Guid userId, CancellationToken ct = default);
+    Task<IReadOnlyList<AiPracticeProblemSuggestion>> GetSuggestedPracticeProblemsAsync(Guid userId, int limit = 5, CancellationToken ct = default);
     Task<IReadOnlyList<AdminAiLessonRagDto>> GetAdminAiLessonRagStatusesAsync(CancellationToken ct = default);
     Task<IReadOnlyDictionary<Guid, string>> GetAiUserNamesAsync(
         IReadOnlyCollection<Guid> userIds,

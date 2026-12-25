@@ -655,12 +655,15 @@ public sealed partial class CodeLearnDbContext
         var lesson = await Lessons
             .AsNoTracking()
             .Where(l => l.Id == lessonId && l.IsPublished && l.Chapter.Course.IsPublished && l.Chapter.Course.DeletedAt == null)
-            .Select(l => new AiLessonContext(
+            .Select(l => new
+            {
                 l.Id,
                 l.Chapter.CourseId,
-                l.Chapter.Course.Title,
+                CourseTitle = l.Chapter.Course.Title,
                 l.Title,
-                l.ContentMarkdown))
+                l.ContentMarkdown,
+                l.ProblemId
+            })
             .FirstOrDefaultAsync(ct);
 
         if (lesson is null)
@@ -672,7 +675,40 @@ public sealed partial class CodeLearnDbContext
             .AsNoTracking()
             .AnyAsync(e => e.CourseId == lesson.CourseId && e.UserId == userId, ct);
 
-        return enrolled ? lesson : null;
+        if (!enrolled)
+        {
+            return null;
+        }
+
+        var isCompleted = await LessonProgresses
+            .AsNoTracking()
+            .AnyAsync(lp => lp.UserId == userId && lp.LessonId == lessonId && lp.IsCompleted, ct);
+
+        string? relatedProblemTitle = null;
+        Guid? relatedProblemId = null;
+        if (lesson.ProblemId is Guid pid)
+        {
+            var rel = await Problems
+                .AsNoTracking()
+                .Where(p => p.Id == pid && p.IsPublished && p.Scope != "Contest")
+                .Select(p => new { p.Id, p.Title })
+                .FirstOrDefaultAsync(ct);
+            if (rel is not null)
+            {
+                relatedProblemId = rel.Id;
+                relatedProblemTitle = rel.Title;
+            }
+        }
+
+        return new AiLessonContext(
+            lesson.Id,
+            lesson.CourseId,
+            lesson.CourseTitle,
+            lesson.Title,
+            lesson.ContentMarkdown,
+            isCompleted,
+            relatedProblemId,
+            relatedProblemTitle);
     }
 
     public async Task<AiProblemContext?> GetAiProblemContextAsync(
@@ -808,6 +844,157 @@ public sealed partial class CodeLearnDbContext
                 c.Title,
                 c.Level,
                 c.Category.Name))
+            .ToListAsync(ct);
+    }
+
+    public async Task<AiLearnerProfile?> GetAiLearnerProfileAsync(
+        Guid userId,
+        CancellationToken ct = default)
+    {
+        var fullName = await Users
+            .AsNoTracking()
+            .Where(u => u.Id == userId)
+            .Select(u => u.FullName)
+            .FirstOrDefaultAsync(ct);
+
+        if (string.IsNullOrWhiteSpace(fullName))
+        {
+            return null;
+        }
+
+        var solvedDiffs = await UserSolvedProblems
+            .AsNoTracking()
+            .Where(s => s.UserId == userId)
+            .Select(s => s.Problem.Difficulty)
+            .ToListAsync(ct);
+
+        var solvedEasy = solvedDiffs.Count(d => d == "Easy");
+        var solvedMedium = solvedDiffs.Count(d => d == "Medium");
+        var solvedHard = solvedDiffs.Count(d => d == "Hard");
+
+        var enrollments = await Enrollments
+            .AsNoTracking()
+            .Where(e => e.UserId == userId && e.Course.IsPublished && e.Course.DeletedAt == null)
+            .OrderByDescending(e => e.EnrolledAt)
+            .Take(6)
+            .Select(e => new { e.CourseId, e.Course.Title })
+            .ToListAsync(ct);
+
+        var enrolledCourses = new List<AiEnrolledCourseSummary>(enrollments.Count);
+        if (enrollments.Count > 0)
+        {
+            var courseIds = enrollments.Select(e => e.CourseId).ToList();
+
+            var totalByCourse = await Lessons
+                .AsNoTracking()
+                .Where(l => l.IsPublished && courseIds.Contains(l.Chapter.CourseId))
+                .GroupBy(l => l.Chapter.CourseId)
+                .Select(g => new { CourseId = g.Key, Total = g.Count() })
+                .ToDictionaryAsync(x => x.CourseId, x => x.Total, ct);
+
+            var completedByCourse = await LessonProgresses
+                .AsNoTracking()
+                .Where(lp => lp.UserId == userId && lp.IsCompleted && courseIds.Contains(lp.Lesson.Chapter.CourseId))
+                .GroupBy(lp => lp.Lesson.Chapter.CourseId)
+                .Select(g => new { CourseId = g.Key, Completed = g.Count() })
+                .ToDictionaryAsync(x => x.CourseId, x => x.Completed, ct);
+
+            foreach (var e in enrollments)
+            {
+                enrolledCourses.Add(new AiEnrolledCourseSummary(
+                    e.CourseId,
+                    e.Title,
+                    completedByCourse.GetValueOrDefault(e.CourseId, 0),
+                    totalByCourse.GetValueOrDefault(e.CourseId, 0)));
+            }
+        }
+
+        var recentSubmissions = await Submissions
+            .AsNoTracking()
+            .Where(s => s.UserId == userId && s.ContestId == null)
+            .OrderByDescending(s => s.SubmittedAt)
+            .Take(5)
+            .Select(s => new AiRecentSubmissionSummary(
+                s.Problem.Code,
+                s.Problem.Title,
+                s.Language.Name,
+                s.Status,
+                s.SubmittedAt))
+            .ToListAsync(ct);
+
+        return new AiLearnerProfile(
+            fullName,
+            solvedEasy,
+            solvedMedium,
+            solvedHard,
+            enrolledCourses,
+            recentSubmissions);
+    }
+
+    public async Task<IReadOnlyList<AiRoadmapItem>> GetPublishedRoadmapsForAiAsync(
+        CancellationToken ct = default)
+    {
+        return await Roadmaps
+            .AsNoTracking()
+            .Where(r => r.IsPublished)
+            .OrderBy(r => r.Title)
+            .Take(10)
+            .Select(r => new AiRoadmapItem(
+                r.Id,
+                r.Title,
+                r.Description,
+                r.Courses
+                    .Where(rc => rc.Course.IsPublished && rc.Course.DeletedAt == null)
+                    .OrderBy(rc => rc.OrderIndex)
+                    .Select(rc => new AiRoadmapCourseItem(
+                        rc.CourseId,
+                        rc.Course.Title,
+                        rc.Course.Level))
+                    .ToList()))
+            .ToListAsync(ct);
+    }
+
+    public Task<AiSubmissionContext?> GetLatestSubmissionForProblemAsync(
+        Guid problemId,
+        Guid userId,
+        CancellationToken ct = default)
+    {
+        return Submissions
+            .AsNoTracking()
+            .Where(s => s.ProblemId == problemId && s.UserId == userId && s.ContestId == null)
+            .OrderByDescending(s => s.SubmittedAt)
+            .Select(s => new AiSubmissionContext(
+                s.Id,
+                s.ProblemId,
+                s.Status,
+                s.CompileOutput,
+                s.ErrorMessage,
+                s.SourceCode))
+            .FirstOrDefaultAsync(ct);
+    }
+
+    public async Task<IReadOnlyList<AiPracticeProblemSuggestion>> GetSuggestedPracticeProblemsAsync(
+        Guid userId,
+        int limit = 5,
+        CancellationToken ct = default)
+    {
+        var solvedIds = await UserSolvedProblems
+            .AsNoTracking()
+            .Where(s => s.UserId == userId)
+            .Select(s => s.ProblemId)
+            .ToListAsync(ct);
+
+        return await Problems
+            .AsNoTracking()
+            .Where(p => p.IsPublished && p.Scope == "Practice" && !solvedIds.Contains(p.Id))
+            .OrderBy(p => p.Difficulty == "Easy" ? 0 : p.Difficulty == "Medium" ? 1 : 2)
+            .ThenBy(p => p.Code)
+            .Take(Math.Clamp(limit, 1, 10))
+            .Select(p => new AiPracticeProblemSuggestion(
+                p.Id,
+                p.Title,
+                p.Difficulty,
+                p.Category.Name))
             .ToListAsync(ct);
     }
 

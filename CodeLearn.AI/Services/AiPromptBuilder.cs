@@ -41,8 +41,9 @@ public static class AiPromptBuilder
 
         _ =>
             "Bạn là Trợ lý học tập AI (Tutor) của nền tảng CodeLearn. " +
-            "Chỉ hỗ trợ các nội dung liên quan đến lập trình, thuật toán, khóa học và bài tập trên CodeLearn. " +
-            "Khi gợi ý khóa học, hãy dùng đúng đường dẫn Markdown `[Tên khóa học](/app/courses/{id})` đã cung cấp để người học bấm vào xem trực tiếp (không cần liệt kê mã khóa học thô). " +
+            "Chỉ hỗ trợ các nội dung liên quan đến lập trình, thuật toán, khóa học, lộ trình và bài tập trên CodeLearn. " +
+            "Khi người học hỏi về tiến độ cá nhân, hãy dựa vào hồ sơ học tập được cung cấp. " +
+            "Khi gợi ý khóa học hoặc lộ trình, hãy ưu tiên sử dụng đúng đường dẫn Markdown `[Tên khóa học](/app/courses/{id})` và `[Xem tất cả lộ trình](/app/roadmaps)` đã cung cấp để người học bấm vào xem trực tiếp (không cần liệt kê mã khóa học thô). " +
             "Trả lời bằng tiếng Việt tự nhiên, súc tích, dễ hiểu cho người học."
     };
 
@@ -55,9 +56,53 @@ public static class AiPromptBuilder
         AiProblemContext? problem,
         AiSubmissionContext? submission,
         IReadOnlyList<AiRagChunk>? ragChunks = null,
-        IReadOnlyList<AiCatalogCourseItem>? catalogCourses = null)
+        IReadOnlyList<AiCatalogCourseItem>? catalogCourses = null,
+        AiLearnerProfile? learnerProfile = null,
+        IReadOnlyList<AiRoadmapItem>? roadmaps = null,
+        IReadOnlyList<AiPracticeProblemSuggestion>? practiceSuggestions = null)
     {
         var sb = new StringBuilder();
+
+        if (learnerProfile is not null)
+        {
+            var totalSolved = learnerProfile.SolvedEasy + learnerProfile.SolvedMedium + learnerProfile.SolvedHard;
+            sb.AppendLine($"[Hồ sơ học tập của học viên: {learnerProfile.FullName}]");
+            sb.AppendLine($"- Bài tập đã giải (AC): {totalSolved} bài (Dễ: {learnerProfile.SolvedEasy}, Trung bình: {learnerProfile.SolvedMedium}, Khó: {learnerProfile.SolvedHard})");
+
+            if (learnerProfile.EnrolledCourses.Count > 0)
+            {
+                sb.AppendLine("- Khóa học đang tham gia:");
+                foreach (var c in learnerProfile.EnrolledCourses)
+                {
+                    var pct = c.TotalLessons > 0 ? (int)Math.Round(c.CompletedLessons * 100.0 / c.TotalLessons) : 0;
+                    sb.AppendLine($"  * [{c.CourseTitle}](/app/courses/{c.CourseId}): {c.CompletedLessons}/{c.TotalLessons} bài ({pct}%)");
+                }
+            }
+
+            if (learnerProfile.RecentSubmissions.Count > 0)
+            {
+                sb.AppendLine("- Lịch sử nộp bài gần đây:");
+                foreach (var s in learnerProfile.RecentSubmissions)
+                {
+                    sb.AppendLine($"  * {s.ProblemCode} ({s.ProblemTitle}) - {s.LanguageName}: {s.Status}");
+                }
+            }
+        }
+
+        if (roadmaps is { Count: > 0 })
+        {
+            sb.AppendLine("[Bản đồ Lộ trình học tập trên CodeLearn ([Xem tất cả lộ trình](/app/roadmaps))]:");
+            foreach (var r in roadmaps)
+            {
+                var desc = string.IsNullOrWhiteSpace(r.Description) ? string.Empty : $" — {Truncate(r.Description, 180)}";
+                sb.AppendLine($"- Lộ trình **{r.Title}**{desc}");
+                if (r.Courses.Count > 0)
+                {
+                    var courseLinks = r.Courses.Select((c, idx) => $"{idx + 1}. [{c.CourseTitle}](/app/courses/{c.CourseId}) ({c.Level})");
+                    sb.AppendLine($"  Thứ tự: {string.Join(" -> ", courseLinks)}");
+                }
+            }
+        }
 
         if (catalogCourses is { Count: > 0 })
         {
@@ -89,12 +134,26 @@ public static class AiPromptBuilder
 
         if (lesson is not null)
         {
-            sb.AppendLine($"[Bài học: {lesson.Title} (Khóa: {lesson.CourseTitle})]");
+            var statusLabel = lesson.IsCompleted ? "Đã hoàn thành" : "Chưa hoàn thành";
+            sb.AppendLine($"[Bài học: {lesson.Title} (Khóa: {lesson.CourseTitle}) | Trạng thái: {statusLabel}]");
+            if (lesson.RelatedProblemId is Guid relPid && !string.IsNullOrWhiteSpace(lesson.RelatedProblemTitle))
+            {
+                sb.AppendLine($"Bài tập thực hành gắn với bài học: [{lesson.RelatedProblemTitle}](/app/problems/{relPid})");
+            }
             // Chỉ fallback sang toàn văn bài học khi chưa có kết quả RAG.
             if ((ragChunks is null || ragChunks.Count == 0) && !string.IsNullOrWhiteSpace(lesson.ContentMarkdown))
             {
                 sb.AppendLine("Nội dung bài giảng tham khảo:");
                 sb.AppendLine(Truncate(lesson.ContentMarkdown, 3000));
+            }
+        }
+
+        if (practiceSuggestions is { Count: > 0 })
+        {
+            sb.AppendLine("[Gợi ý bài tập luyện tập chưa giải trên CodeLearn (giữ nguyên link Markdown khi gợi ý)]:");
+            foreach (var p in practiceSuggestions)
+            {
+                sb.AppendLine($"- [{p.Title}](/app/problems/{p.Id}) (Độ khó: {p.Difficulty}, Danh mục: {p.CategoryName})");
             }
         }
 

@@ -1,7 +1,9 @@
+using System.Text.Json;
 using CodeLearn.AI.Data;
 using CodeLearn.AI.DTOs;
 using CodeLearn.AI.Entities;
 using CodeLearn.AI.Options;
+using CodeLearn.Shared.Caching;
 using CodeLearn.Shared.Exceptions;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
@@ -12,6 +14,7 @@ public sealed class AiChatService(
     IAiDbContext db,
     ILlmClient llmClient,
     IQueryEmbeddingClient queryEmbeddingClient,
+    IRedisCacheService cache,
     IOptions<AiOptions> options) : IAiChatService
 {
     private readonly AiOptions _options = options.Value;
@@ -128,6 +131,10 @@ public sealed class AiChatService(
                 await ValidateAndGetProblemContextAsync(submissionCtx.ProblemId, ct);
             }
         }
+        else if (problemCtx is not null && mode is "DebugAssistant" or "Hint" or "CodeReview")
+        {
+            submissionCtx = await db.GetLatestSubmissionForProblemAsync(problemCtx.Id, userId, ct);
+        }
 
         var languageName = effectiveLanguageId is Guid langId
             ? await db.GetAiLanguageNameAsync(langId, ct)
@@ -149,10 +156,23 @@ public sealed class AiChatService(
             }
         }
 
+        AiLearnerProfile? learnerProfile = null;
+        IReadOnlyList<AiRoadmapItem> roadmaps = [];
         IReadOnlyList<AiCatalogCourseItem> catalogCourses = [];
-        if (mode == "Tutor" && courseCtx is null && lessonCtx is null && problemCtx is null)
+        IReadOnlyList<AiPracticeProblemSuggestion> practiceSuggestions = [];
+        if (mode == "Tutor")
         {
-            catalogCourses = await db.GetPublishedCoursesForAiAsync(ct);
+            learnerProfile = await db.GetAiLearnerProfileAsync(userId, ct);
+            if (courseCtx is null && lessonCtx is null && problemCtx is null)
+            {
+                catalogCourses = await GetOrSetCatalogCacheAsync(
+                    "ai:catalog:courses",
+                    () => db.GetPublishedCoursesForAiAsync(ct));
+                roadmaps = await GetOrSetCatalogCacheAsync(
+                    "ai:catalog:roadmaps",
+                    () => db.GetPublishedRoadmapsForAiAsync(ct));
+                practiceSuggestions = await db.GetSuggestedPracticeProblemsAsync(userId, 5, ct);
+            }
         }
 
         IReadOnlyList<LlmChatTurn> history = [];
@@ -183,7 +203,10 @@ public sealed class AiChatService(
             problemCtx,
             submissionCtx,
             ragChunks,
-            catalogCourses);
+            catalogCourses,
+            learnerProfile,
+            roadmaps,
+            practiceSuggestions);
 
         var llmResult = await llmClient.GenerateReplyAsync(
             new LlmCompletionRequest(systemInstruction, history, userPrompt, _options.MaxOutputTokens),
@@ -313,6 +336,40 @@ public sealed class AiChatService(
             ?? throw new ForbiddenException(
                 "Bạn không có quyền truy cập ngữ cảnh bài học này.",
                 "AI_LESSON_ACCESS_DENIED");
+    }
+
+    private async Task<IReadOnlyList<T>> GetOrSetCatalogCacheAsync<T>(
+        string key,
+        Func<Task<IReadOnlyList<T>>> factory)
+    {
+        try
+        {
+            var cached = await cache.GetAsync(key);
+            if (!string.IsNullOrEmpty(cached))
+            {
+                var parsed = JsonSerializer.Deserialize<List<T>>(cached);
+                if (parsed is not null)
+                {
+                    return parsed;
+                }
+            }
+        }
+        catch
+        {
+            // Bỏ qua lỗi Redis tạm thời để fallback trực tiếp sang DB.
+        }
+
+        var fresh = await factory();
+        try
+        {
+            await cache.SetAsync(key, JsonSerializer.Serialize(fresh), TimeSpan.FromMinutes(5));
+        }
+        catch
+        {
+            // Bỏ qua lỗi ghi cache.
+        }
+
+        return fresh;
     }
 
     private static AiConversationDto ToConversationDto(AiConversation c) => new(
