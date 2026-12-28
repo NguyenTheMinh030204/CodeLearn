@@ -984,17 +984,17 @@ public sealed partial class CodeLearnDbContext
             .Select(s => s.ProblemId)
             .ToListAsync(ct);
 
-        return await Problems
-            .AsNoTracking()
-            .Where(p => p.IsPublished && p.Scope == "Practice" && !solvedIds.Contains(p.Id))
-            .OrderBy(p => p.Difficulty == "Easy" ? 0 : p.Difficulty == "Medium" ? 1 : 2)
-            .ThenBy(p => p.Code)
-            .Take(Math.Clamp(limit, 1, 10))
-            .Select(p => new AiPracticeProblemSuggestion(
+        return await (
+            from p in Problems.AsNoTracking()
+            join c in Categories.AsNoTracking() on p.CategoryId equals c.Id
+            where p.IsPublished && p.Scope == "Practice" && !solvedIds.Contains(p.Id)
+            orderby p.Difficulty == "Easy" ? 0 : p.Difficulty == "Medium" ? 1 : 2, p.Code
+            select new AiPracticeProblemSuggestion(
                 p.Id,
                 p.Title,
                 p.Difficulty,
-                p.Category.Name))
+                c.Name))
+            .Take(Math.Clamp(limit, 1, 10))
             .ToListAsync(ct);
     }
 
