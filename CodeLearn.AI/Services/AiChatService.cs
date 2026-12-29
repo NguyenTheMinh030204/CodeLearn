@@ -1,3 +1,5 @@
+using System.Runtime.CompilerServices;
+using System.Text;
 using System.Text.Json;
 using CodeLearn.AI.Data;
 using CodeLearn.AI.DTOs;
@@ -69,6 +71,63 @@ public sealed class AiChatService(
         Guid userId,
         SendAiMessageRequest request,
         CancellationToken ct = default)
+    {
+        var prepared = await PrepareChatExecutionAsync(userId, request, ct);
+        var llmResult = await llmClient.GenerateReplyAsync(prepared.LlmRequest, ct);
+        return await PersistChatTurnAsync(userId, request, prepared, llmResult.Content, llmResult.TotalTokens, ct);
+    }
+
+    public async IAsyncEnumerable<AiStreamEvent> StreamMessageAsync(
+        Guid userId,
+        SendAiMessageRequest request,
+        [EnumeratorCancellation] CancellationToken ct = default)
+    {
+        var prepared = await PrepareChatExecutionAsync(userId, request, ct);
+
+        var contentBuilder = new StringBuilder();
+        var totalTokens = 0;
+
+        await foreach (var chunk in llmClient.StreamReplyAsync(prepared.LlmRequest, ct))
+        {
+            if (chunk.TotalTokens is int tokens && tokens > 0)
+            {
+                totalTokens = tokens;
+            }
+
+            if (!string.IsNullOrEmpty(chunk.TextDelta))
+            {
+                contentBuilder.Append(chunk.TextDelta);
+                yield return new AiStreamEvent("chunk", Delta: chunk.TextDelta);
+            }
+        }
+
+        var fullContent = contentBuilder.ToString().Trim();
+        if (string.IsNullOrEmpty(fullContent))
+        {
+            throw new AppException(
+                "AI không trả về nội dung hợp lệ. Vui lòng thử diễn đạt lại câu hỏi.",
+                502,
+                "AI_EMPTY_RESPONSE");
+        }
+
+        var response = await PersistChatTurnAsync(userId, request, prepared, fullContent, totalTokens, ct);
+        yield return new AiStreamEvent("done", Completed: response);
+    }
+
+    private sealed record PreparedChatExecution(
+        string Mode,
+        AiQuotaDto Quota,
+        AiConversation? Conversation,
+        Guid? EffectiveCourseId,
+        Guid? EffectiveLessonId,
+        Guid? EffectiveProblemId,
+        Guid? EffectiveLanguageId,
+        LlmCompletionRequest LlmRequest);
+
+    private async Task<PreparedChatExecution> PrepareChatExecutionAsync(
+        Guid userId,
+        SendAiMessageRequest request,
+        CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(request.Content))
         {
@@ -208,12 +267,29 @@ public sealed class AiChatService(
             roadmaps,
             practiceSuggestions);
 
-        var llmResult = await llmClient.GenerateReplyAsync(
-            new LlmCompletionRequest(systemInstruction, history, userPrompt, _options.MaxOutputTokens),
-            ct);
+        var llmRequest = new LlmCompletionRequest(systemInstruction, history, userPrompt, _options.MaxOutputTokens);
+        return new PreparedChatExecution(
+            mode,
+            quota,
+            conversation,
+            effectiveCourseId,
+            effectiveLessonId,
+            effectiveProblemId,
+            effectiveLanguageId,
+            llmRequest);
+    }
 
+    private async Task<SendAiMessageResponse> PersistChatTurnAsync(
+        Guid userId,
+        SendAiMessageRequest request,
+        PreparedChatExecution prepared,
+        string assistantContent,
+        int totalTokens,
+        CancellationToken ct)
+    {
         var now = DateTimeOffset.UtcNow;
         var trimmedContent = request.Content.Trim();
+        var conversation = prepared.Conversation;
 
         if (conversation is null)
         {
@@ -222,12 +298,12 @@ public sealed class AiChatService(
             {
                 Id = Guid.NewGuid(),
                 UserId = userId,
-                Mode = mode,
+                Mode = prepared.Mode,
                 Title = title,
-                CourseId = effectiveCourseId,
-                LessonId = effectiveLessonId,
-                ProblemId = effectiveProblemId,
-                LanguageId = effectiveLanguageId,
+                CourseId = prepared.EffectiveCourseId,
+                LessonId = prepared.EffectiveLessonId,
+                ProblemId = prepared.EffectiveProblemId,
+                LanguageId = prepared.EffectiveLanguageId,
                 CreatedAt = now,
                 UpdatedAt = now
             };
@@ -244,7 +320,7 @@ public sealed class AiChatService(
             ConversationId = conversation.Id,
             Conversation = conversation,
             Role = "User",
-            Mode = mode,
+            Mode = prepared.Mode,
             Content = trimmedContent,
             CodeSnapshot = string.IsNullOrWhiteSpace(request.CodeSnapshot) ? null : request.CodeSnapshot,
             SubmissionId = request.SubmissionId,
@@ -257,8 +333,8 @@ public sealed class AiChatService(
             ConversationId = conversation.Id,
             Conversation = conversation,
             Role = "Assistant",
-            Mode = mode,
-            Content = llmResult.Content,
+            Mode = prepared.Mode,
+            Content = assistantContent,
             CreatedAt = now.AddMilliseconds(1)
         };
 
@@ -266,8 +342,8 @@ public sealed class AiChatService(
         {
             Id = Guid.NewGuid(),
             UserId = userId,
-            Mode = mode,
-            TotalTokens = llmResult.TotalTokens,
+            Mode = prepared.Mode,
+            TotalTokens = totalTokens,
             CreatedAt = now
         };
 
@@ -280,7 +356,7 @@ public sealed class AiChatService(
             ToConversationDto(conversation),
             ToMessageDto(userMessage),
             ToMessageDto(assistantMessage),
-            Math.Max(0, quota.RemainingLastHour - 1));
+            Math.Max(0, prepared.Quota.RemainingLastHour - 1));
     }
 
     public async Task DeleteConversationAsync(

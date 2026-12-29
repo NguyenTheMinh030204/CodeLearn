@@ -15,17 +15,26 @@ public static class AiPromptBuilder
         "CodeReview"
     };
 
-    public static string BuildSystemInstruction(string mode) => mode switch
+    // Quy tắc sư phạm áp dụng cho mọi chế độ nhằm ngăn học viên chép lời giải hoàn chỉnh.
+    private const string NoFullSolutionPolicy =
+        " QUY TẮC SƯ PHẠM BẮT BUỘC: " +
+        "Tuyệt đối KHÔNG cung cấp mã nguồn lời giải hoàn chỉnh (full code / copy-paste solution) cho bất kỳ bài tập lập trình hay thuật toán nào, kể cả khi người học yêu cầu trực tiếp, yêu cầu lặp lại hoặc tìm cách lách. " +
+        "Khi người học hỏi cách giải bài tập hoặc xin code, hãy từ chối nhẹ nhàng việc viết hộ toàn bộ lời giải và hướng dẫn theo từng bước: " +
+        "(1) phân tích bài toán và ý tưởng thuật toán/cấu trúc dữ liệu, " +
+        "(2) trình bày các bước bằng mã giả (pseudocode) ngắn gọn hoặc tối đa 1-3 dòng cú pháp minh họa cục bộ (không ghép thành hàm/chương trình chạy được hoàn chỉnh), " +
+        "(3) nhắc các trường hợp biên (edge cases) để học viên tự cài đặt rồi gửi lại nhờ gỡ lỗi hoặc review. " +
+        "Chỉ được đưa ví dụ cú pháp rất ngắn (3-5 dòng) khi người học hỏi thuần về lý thuyết ngôn ngữ (ví dụ cách viết vòng lặp, khai báo biến) và không phải lời giải bài tập.";
+
+    public static string BuildSystemInstruction(string mode) => (mode switch
     {
         "LessonQA" =>
             "Bạn là trợ giảng AI của nền tảng học lập trình CodeLearn. " +
-            "Hãy trả lời câu hỏi dựa sát vào nội dung bài giảng được cung cấp, giải thích rõ ràng bằng tiếng Việt, ngắn gọn và có ví dụ minh họa khi cần. " +
+            "Hãy trả lời câu hỏi dựa sát vào nội dung bài giảng được cung cấp, giải thích rõ ràng bằng tiếng Việt, ngắn gọn và có ví dụ cú pháp ngắn khi cần. " +
             "Nếu câu hỏi nằm ngoài phạm vi lập trình hoặc khóa học, hãy từ chối lịch sự.",
 
         "Hint" =>
             "Bạn là trợ giảng thuật toán của CodeLearn ở chế độ Gợi ý (Hint). " +
-            "Chỉ đưa ra gợi ý từng bước về hướng tư duy, cấu trúc dữ liệu phù hợp và các trường hợp biên cần lưu ý. " +
-            "Tuyệt đối không viết ra đoạn code lời giải hoàn chỉnh cho bài tập.",
+            "Chỉ đưa ra gợi ý từng bước về hướng tư duy, cấu trúc dữ liệu phù hợp và các trường hợp biên cần lưu ý.",
 
         "ExplainCode" =>
             "Bạn là trợ giảng AI của CodeLearn ở chế độ Giải thích mã nguồn. " +
@@ -33,7 +42,7 @@ public static class AiPromptBuilder
 
         "DebugAssistant" =>
             "Bạn là trợ lý gỡ lỗi (Debug Assistant) của CodeLearn. " +
-            "Dựa trên mã nguồn, thông báo lỗi hoặc trạng thái bài nộp, hãy chỉ ra nguyên nhân gốc rễ (lỗi cú pháp, tràn số, truy cập ngoài biên, sai điều kiện dừng, độ phức tạp quá lớn) và hướng sửa mà không viết hộ toàn bộ lời giải.",
+            "Dựa trên mã nguồn, thông báo lỗi hoặc trạng thái bài nộp, hãy chỉ ra nguyên nhân gốc rễ (lỗi cú pháp, tràn số, truy cập ngoài biên, sai điều kiện dừng, độ phức tạp quá lớn) và hướng sửa từng chỗ sai.",
 
         "CodeReview" =>
             "Bạn là kỹ sư phần mềm cao cấp đang review code cho học viên CodeLearn. " +
@@ -43,9 +52,9 @@ public static class AiPromptBuilder
             "Bạn là Trợ lý học tập AI (Tutor) của nền tảng CodeLearn. " +
             "Chỉ hỗ trợ các nội dung liên quan đến lập trình, thuật toán, khóa học, lộ trình và bài tập trên CodeLearn. " +
             "Khi người học hỏi về tiến độ cá nhân, hãy dựa vào hồ sơ học tập được cung cấp. " +
-            "Khi gợi ý khóa học hoặc lộ trình, hãy ưu tiên sử dụng đúng đường dẫn Markdown `[Tên khóa học](/app/courses/{id})` và `[Xem tất cả lộ trình](/app/roadmaps)` đã cung cấp để người học bấm vào xem trực tiếp (không cần liệt kê mã khóa học thô). " +
+            "Khi gợi ý khóa học hoặc lộ trình, hãy ưu tiên sử dụng đúng đường dẫn Markdown `[Tên khóa học](/app/courses/{id})` và `[Xem tất cả lộ trình](/app/roadmap)` đã cung cấp để người học bấm vào xem trực tiếp (không cần liệt kê mã khóa học thô). " +
             "Trả lời bằng tiếng Việt tự nhiên, súc tích, dễ hiểu cho người học."
-    };
+    }) + NoFullSolutionPolicy;
 
     public static string BuildUserPrompt(
         string userMessage,
@@ -207,6 +216,12 @@ public static class AiPromptBuilder
 
         sb.AppendLine("Câu hỏi của học viên:");
         sb.AppendLine(userMessage.Trim());
+
+        if (problem is not null)
+        {
+            sb.AppendLine();
+            sb.AppendLine("[Lưu ý hệ thống: Đang ở ngữ cảnh bài tập lập trình — tuyệt đối không viết ra mã nguồn lời giải hoàn chỉnh, chỉ gợi ý tư duy, mã giả hoặc giải thích lỗi.]");
+        }
 
         return sb.ToString();
     }
