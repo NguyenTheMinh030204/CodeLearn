@@ -2,68 +2,104 @@
 
 Hệ thống API và xử lý nghiệp vụ cho nền tảng học tập, luyện tập lập trình trực tuyến, thi đấu Coding Contest chuẩn ICPC và trợ lý AI tích hợp RAG của **CodeLearn**.
 
-Dự án được thiết kế theo kiến trúc **Modular Monolith** trên **.NET 10**, tách biệt ranh giới theo từng miền nghiệp vụ nhưng triển khai gọn nhẹ với Docker Compose.
+> **Frontend Repository:** [CodeLearn_Frontend (React 19 + TypeScript + Vite)](https://github.com/NguyenTheMinh030204/CodeLearn_Frontend)
+
+Dự án được xây dựng theo kiến trúc **Modular Monolith** trên **.NET 10**, sử dụng Minimal APIs kết hợp phân tách rõ ranh giới module theo miền nghiệp vụ, tối ưu bảo mật (JWT + Redis session validation, Rate Limiting, Audit Logging) và đóng gói hạ tầng bằng Docker Compose.
 
 ---
 
-## Kiến trúc hệ thống (Modular Monolith)
+## Kiến trúc hệ thống
+
+### 1. Sơ đồ tổng quan (Architecture)
+
+```mermaid
+flowchart LR
+    Client["CodeLearn Frontend<br/>(React + Monaco + SignalR)"] --> API["CodeLearn.Api<br/>(Middleware, Rate Limiter, JWT+Redis Sid)"]
+
+    subgraph Modules["Modular Monolith (.NET 10)"]
+        Identity["CodeLearn.Identity"]
+        Learning["CodeLearn.Learning"]
+        Judge["CodeLearn.Judge"]
+        AI["CodeLearn.AI"]
+        Analytics["CodeLearn.Analytics"]
+        Chat["CodeLearn.CommunityChat"]
+        Shared["CodeLearn.Shared"]
+    end
+
+    API --> Modules
+    Modules --> PG[("PostgreSQL 16 + pgvector")]
+    Modules --> Redis[("Redis 7.4<br/>Cache, Presence, Session")]
+    Modules --> MinIO[("MinIO Object Storage")]
+    Judge --> Judge0["Judge0 Sandbox 1.13.1<br/>(Server + Worker)"]
+    AI --> Gemini["Gemini API<br/>(Embeddings & Streaming Chat)"]
+```
+
+### 2. Cấu trúc Solution
 
 ```text
 CodeLearn.sln
-├── CodeLearn.Api             # Composition root, Controllers, SignalR Hubs, Middleware, Swagger
-├── CodeLearn.Identity        # Xác thực JWT + Refresh Token, phân quyền RBAC, quản lý tài khoản
+├── CodeLearn.Api             # Composition root, Minimal API endpoints, SignalR Hubs, Swagger, Audit & RateLimit middleware
+├── CodeLearn.Identity        # Xác thực JWT + Refresh Token rotation, kiểm tra phiên trên Redis, RBAC
 ├── CodeLearn.Learning        # Danh mục, khóa học, chương/bài học, quiz, lộ trình, ghi chú, bookmark
-├── CodeLearn.Judge           # Ngân hàng bài tập, test case, hàng đợi & chấm bài sandbox (Judge0), kỳ thi ICPC
-├── CodeLearn.AI              # Trợ lý AI học tập theo ngữ cảnh, đồng bộ RAG embedding với pgvector
-├── CodeLearn.Analytics       # Thống kê học tập, heatmap hoạt động, bảng xếp hạng, huy hiệu, hồ sơ công khai
-├── CodeLearn.CommunityChat   # Phòng chat cộng đồng real-time qua SignalR
-└── CodeLearn.Shared          # Base entities, exceptions, shared contracts và các helper dùng chung
+├── CodeLearn.Judge           # Ngân hàng bài tập (Practice/Lesson/Contest), test case, chấm bài Judge0, kỳ thi ICPC
+├── CodeLearn.AI              # Trợ lý AI học tập theo ngữ cảnh, đồng bộ embedding bài học & truy vấn RAG (pgvector)
+├── CodeLearn.Analytics       # Dashboard học tập, heatmap 365 ngày, bảng xếp hạng, huy hiệu, hồ sơ công khai
+├── CodeLearn.CommunityChat   # Chat cộng đồng theo thời gian thực qua SignalR
+└── CodeLearn.Shared          # Base entities, exceptions, ProblemDetails, cache & storage abstractions
 ```
 
 ---
 
 ## Công nghệ sử dụng
 
-- **Framework**: .NET 10 (`net10.0`), ASP.NET Core Web API, SignalR
+- **Runtime & Framework**: .NET 10 (`net10.0`), ASP.NET Core Minimal APIs, SignalR
 - **Database & Vector Search**: PostgreSQL 16 + `pgvector` (`pgvector/pgvector:pg16`), Entity Framework Core 10
-- **Cache**: Redis 7.4 (`redis:7.4-alpine`)
+- **Caching & Session**: Redis 7.4 (`redis:7.4-alpine`) — lưu cache, user presence và xác thực `sid` của JWT theo thời gian thực
 - **Code Execution Sandbox**: Judge0 1.13.1 (`judge0/judge0:1.13.1`)
-- **Object Storage**: MinIO (lưu ảnh khóa học, avatar, tài nguyên học tập, icon huy hiệu SVG)
-- **Authentication & Security**: JWT Bearer + Refresh Token Rotation, RBAC (`Admin` / `Learner`), Audit Logging
-- **API Docs**: OpenAPI / Swagger (`Swashbuckle.AspNetCore`)
+- **Object Storage**: MinIO — lưu thumbnail khóa học, avatar, tài nguyên đính kèm và icon huy hiệu SVG
+- **API Documentation**: OpenAPI / Swagger (`Swashbuckle.AspNetCore`), hỗ trợ JWT Bearer Authorization trên Swagger UI
 
 ---
 
-## Tính năng & bài toán kỹ thuật nổi bật
+## Điểm nhấn kỹ thuật
 
-- **Chấm bài đa ngôn ngữ cô lập (Judge0 Sandbox)**: Hỗ trợ cấu hình ngôn ngữ từ Judge0 catalog, phân tách luồng **Chạy thử (test mẫu)** và **Nộp bài (full test cases)** với giới hạn thời gian & bộ nhớ.
-- **Phân tách phạm vi bài tập (`ProblemScope`)**: Tách biệt hoàn toàn `Practice` (ngân hàng luyện tập), `Lesson` (bài tập gắn bài học), và `Contest` (bài thi), đảm bảo toàn vẹn dữ liệu khi đã có bài nộp.
-- **Kỳ thi lập trình chuẩn ICPC & Real-time**: Quản lý trạng thái kỳ thi, đăng ký thí sinh, tính điểm AC & Penalty, cập nhật bảng xếp hạng và thông báo tức thời qua SignalR Hubs (`/hubs/notifications`, `/hubs/contests`, `/hubs/chat`).
-- **Trợ lý AI tích hợp RAG (`pgvector`)**: Đồng bộ embedding nội dung bài học sang vector store, trả lời theo ngữ cảnh bài học/bài tập với cơ chế kiểm soát gợi ý (không đưa thẳng lời giải hoàn chỉnh).
-- **Thành tích & Thống kê**: Tự động xét mở khóa huy hiệu (`SolvedCount`, `TotalPoints`, `LessonsCompleted`, `CoursesCompleted`), tính heatmap hoạt động 365 ngày và xuất hồ sơ năng lực công khai.
+- **Pipeline bảo vệ & chuẩn hóa lỗi**:
+  - `GlobalExceptionHandler` chuẩn hóa lỗi về RFC 7807 `ProblemDetails` kèm `errorCode` và `traceId`.
+  - `RateLimiter` tách chính sách theo ngữ cảnh: `auth-sensitive` (`10 req/phút` theo IP), `judge-run` (`20 req/phút` theo user), `judge-submit` (`10 req/phút` theo user).
+  - `AuditLoggingMiddleware` + `AuditSaveChangesInterceptor` đẩy nhật ký kiểm toán qua `AuditLogBackgroundService` (xử lý bất đồng bộ, kèm `AuditLogCleanupService` tự dọn log cũ).
+- **Chấm bài cô lập với Judge0 & Phân tách `ProblemScope`**:
+  - Tách biệt 3 phạm vi bài tập (`Practice`, `Lesson`, `Contest`), chặn đổi phạm vi trực tiếp nếu bài đã có bài nộp hoặc đang gắn khóa học/kỳ thi.
+  - Phân tách **Chạy thử (test mẫu)** và **Nộp bài (`202 Accepted` + trả kết quả real-time qua `/hubs/judge`)**.
+- **Real-time Hubs**: `/hubs/judge` (kết quả chấm bài & bảng xếp hạng kỳ thi), `/hubs/notifications` (thông báo), `/hubs/community-chat` (thảo luận).
+- **RAG AI Tutor (`pgvector`)**: Chunk và embedding nội dung bài học sang `pgvector`, tìm ngữ cảnh liên quan và stream câu trả lời kèm cơ chế gợi ý sư phạm.
 
 ---
 
-## Giao diện minh họa (tích hợp cùng CodeLearn Frontend)
+## Tài liệu API (Swagger / OpenAPI) & Health Check
 
-### Trang chủ & Danh mục khóa học
-| Trang chủ | Danh sách khóa học |
-| :---: | :---: |
-| ![Trang chủ](./docs/screenshots/home.png) | ![Khóa học](./docs/screenshots/courses.png) |
+| Nhóm Endpoint / Hub | Phạm vi chính |
+| :--- | :--- |
+| `/api/v1/auth/*`, `/api/v1/admin/users/*` | Đăng ký, đăng nhập, refresh token, hồ sơ, quản lý người dùng |
+| `/api/v1/courses/*`, `/api/v1/lessons/*`, `/api/v1/roadmaps/*` | Khóa học, chương, bài học, quiz, lộ trình, ghi chú, bookmark |
+| `/api/v1/problems/*`, `/api/v1/judge/*`, `/api/v1/contests/*` | Ngân hàng bài tập, chạy thử/nộp bài Judge0, kỳ thi ICPC |
+| `/api/v1/ai/*`, `/api/v1/admin/ai/*` | Hội thoại AI streaming, đồng bộ & theo dõi RAG embeddings |
+| `/api/v1/analytics/*`, `/api/v1/admin/audit-logs/*` | Dashboard, heatmap, bảng xếp hạng, huy hiệu, nhật ký kiểm toán |
+| `/hubs/judge`, `/hubs/notifications`, `/hubs/community-chat` | Kết nối SignalR thời gian thực |
+| `GET /health` | Kiểm tra trạng thái kết nối PostgreSQL và Redis |
 
-### Luyện tập thuật toán, IDE & Kỳ thi
-| Ngân hàng bài tập | Không gian lập trình IDE |
-| :---: | :---: |
-| ![Bài tập](./docs/screenshots/problems.png) | ![Coding IDE](./docs/screenshots/coding-ide.png) |
+### Ảnh chụp Swagger UI & Health Check thực tế
 
-| Kỳ thi lập trình | Thành tích & Huy hiệu |
+| Swagger UI — Danh sách API Groups (`CodeLearn API v1`) | Health Check (`GET /health`) |
 | :---: | :---: |
-| ![Kỳ thi](./docs/screenshots/contests.png) | ![Thành tích](./docs/screenshots/achievements.png) |
+| ![Swagger Overview](./docs/screenshots/swagger-overview.png) | ![Health Check](./docs/screenshots/health-check.png) |
 
-### Phân hệ Quản trị & Theo dõi RAG AI
-| Tổng quan quản trị | Theo dõi AI & Đồng bộ RAG |
+| Judge API (`POST /api/v1/judge/submit` — `202 Accepted`) | AI RAG API (`POST /api/v1/ai/chat`) |
 | :---: | :---: |
-| ![Admin Dashboard](./docs/screenshots/admin-dashboard.png) | ![AI Monitoring](./docs/screenshots/admin-ai-monitoring.png) |
+| ![Judge API](./docs/screenshots/swagger-judge.png) | ![AI API](./docs/screenshots/swagger-ai.png) |
+
+| Analytics, Bookmarks & Community Chat APIs |
+| :---: |
+| ![Analytics API](./docs/screenshots/swagger-analytics.png) |
 
 ---
 
@@ -74,37 +110,45 @@ CodeLearn.sln
 - [Docker & Docker Compose](https://www.docker.com/)
 
 ### 2. Cấu hình biến môi trường
-Sao chép file mẫu và điền thông tin cấu hình cục bộ:
+Sao chép file mẫu và cập nhật thông tin cấu hình cục bộ:
 
 ```bash
 cp .env.example .env
 ```
 
-Các biến quan trọng trong `.env`:
-- `POSTGRES_PASSWORD`, `REDIS_PASSWORD`, `JUDGE0_DB_PASSWORD`, `MINIO_ROOT_PASSWORD`
-- `JWT_SECRET_KEY` / `Jwt__SecretKey` (tối thiểu 32 ký tự)
-- `ConnectionStrings__DefaultConnection`, `ConnectionStrings__Redis`
-- `MinIO__Endpoint`, `MinIO__AccessKey`, `MinIO__SecretKey`, `MinIO__BucketName`
+Các nhóm biến chính trong `.env`:
+- **Database & Cache**: `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, `ConnectionStrings__DefaultConnection`, `ConnectionStrings__Redis`
+- **JWT**: `JWT_SECRET_KEY`, `Jwt__SecretKey` (tối thiểu 32 ký tự), `Jwt__Issuer`, `Jwt__Audience`
+- **MinIO**: `MINIO_ROOT_USER`, `MINIO_ROOT_PASSWORD`, `MinIO__Endpoint`, `MinIO__AccessKey`, `MinIO__SecretKey`, `MinIO__BucketName`
+- **Judge0 & AI**: `JUDGE0_DB_PASSWORD`, `Ai__ApiKey`
 
-### 3. Khởi động hạ tầng bằng Docker Compose
+### 3. Khởi động hạ tầng Docker Compose
 
-Chạy PostgreSQL (`pgvector`), Redis và MinIO:
+Khởi động PostgreSQL (`pgvector`), Redis và MinIO:
 
 ```bash
 docker compose up -d
 ```
 
-Nếu chạy kèm hệ thống chấm bài Judge0 (Server + Worker + DB + Redis):
+Hoặc chạy kèm đầy đủ Judge0 (Server + Worker + DB + Redis):
 
 ```bash
 docker compose --profile judge up -d
 ```
 
-### 4. Chạy Backend API
+### 4. Khởi chạy API
 
 ```bash
 dotnet restore
 dotnet run --project CodeLearn.Api
 ```
 
-Sau khi khởi động, truy cập Swagger UI tại địa chỉ cấu hình (mặc định `http://localhost:5010/swagger` ở môi trường Development).
+- API Base URL (Development): `http://localhost:5010`
+- Swagger UI: `http://localhost:5010/swagger`
+- Health Check: `http://localhost:5010/health`
+
+---
+
+## Liên kết hệ sinh thái CodeLearn
+- **Backend API (Repo hiện tại):** [NguyenTheMinh030204/CodeLearn](https://github.com/NguyenTheMinh030204/CodeLearn)
+- **Frontend Web App:** [NguyenTheMinh030204/CodeLearn_Frontend](https://github.com/NguyenTheMinh030204/CodeLearn_Frontend)
